@@ -1940,6 +1940,8 @@ export async function regradeSingleAttempt(attemptId: string): Promise<RegradeAt
     questionsWithKeys = LITERARY_EXAM_QUESTIONS;
   } else if (examId === ISLAMIC_EXAM_ID || examId === 'exam_islamic_tw2009_01') {
     questionsWithKeys = ISLAMIC_EXAM_QUESTIONS;
+  } else if (examId === CHEMISTRY_EXAM_ID) {
+    questionsWithKeys = CHEMISTRY_EXAM_QUESTIONS;
   } else {
     // Fetch from Firestore
     const qSnap = await getDocs(collection(db, 'exams', examId, 'questions'));
@@ -2124,6 +2126,10 @@ export async function regradeSingleAttempt(attemptId: string): Promise<RegradeAt
   // 4. Idempotently update student points if deltaPoints !== 0
   const studentUid = attemptData.userId;
   if (studentUid && deltaPoints !== 0) {
+    let finalTotal = 0;
+    let finalWeekly = 0;
+    let finalMonthly = 0;
+    let finalExamsCompleted = 0;
     try {
       const userDocRef = doc(db, 'users', studentUid);
       await runTransaction(db, async (txn) => {
@@ -2131,11 +2137,22 @@ export async function regradeSingleAttempt(attemptId: string): Promise<RegradeAt
         if (uSnap.exists()) {
           const uData = uSnap.data() as UserProfile;
           const currentTotal = uData.totalPoints || 0;
-          const updatedTotal = Math.max(0, currentTotal + deltaPoints);
+          finalTotal = Math.max(0, currentTotal + deltaPoints);
+          finalWeekly = Math.max(0, (uData.weeklyPoints || 0) + deltaPoints);
+          finalMonthly = Math.max(0, (uData.monthlyPoints || 0) + deltaPoints);
+          const completedIds: string[] = Array.isArray((uData as any).completedExamIds)
+            ? (uData as any).completedExamIds
+            : [];
+          const hasExamRecorded = completedIds.includes(examId);
+          finalExamsCompleted = hasExamRecorded
+            ? (uData.examsCompleted || 0)
+            : (uData.examsCompleted || 0) + 1;
           txn.update(userDocRef, {
-            totalPoints: updatedTotal,
-            weeklyPoints: Math.max(0, (uData.weeklyPoints || 0) + deltaPoints),
-            monthlyPoints: Math.max(0, (uData.monthlyPoints || 0) + deltaPoints),
+            totalPoints: finalTotal,
+            weeklyPoints: finalWeekly,
+            monthlyPoints: finalMonthly,
+            examsCompleted: finalExamsCompleted,
+            completedExamIds: hasExamRecorded ? completedIds : [...completedIds, examId],
             updatedAt: new Date().toISOString(),
           });
         }
@@ -2150,9 +2167,14 @@ export async function regradeSingleAttempt(attemptId: string): Promise<RegradeAt
         const pSnap = await txn.get(pubDocRef);
         if (pSnap.exists()) {
           const pData = pSnap.data();
-          const currentPts = pData.points || 0;
+          const currentPts = pData.totalPoints ?? pData.points ?? 0;
+          const nextPts = finalTotal > 0 ? finalTotal : Math.max(0, currentPts + deltaPoints);
           txn.update(pubDocRef, {
-            points: Math.max(0, currentPts + deltaPoints),
+            totalPoints: nextPts,
+            points: nextPts,
+            weeklyPoints: finalWeekly > 0 ? finalWeekly : Math.max(0, (pData.weeklyPoints || 0) + deltaPoints),
+            monthlyPoints: finalMonthly > 0 ? finalMonthly : Math.max(0, (pData.monthlyPoints || 0) + deltaPoints),
+            ...(finalExamsCompleted > 0 ? { examsCompleted: finalExamsCompleted } : {}),
             updatedAt: new Date().toISOString(),
           });
         }

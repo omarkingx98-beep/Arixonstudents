@@ -221,7 +221,34 @@ export async function handleOfflinePackageRequest(params: {
   const questionsOut: Array<Record<string, any>> = [];
   const answerKeys: Record<string, OfflinePackageAnswerKeyEntry> = {};
 
-  if (hasServiceAccount && db) {
+  if (examId === CHEMISTRY_EXAM_ID && Number(examDocData.version || 1) < Number(CHEMISTRY_EXAM.version || 2)) {
+    examDocData = { ...examDocData, ...CHEMISTRY_EXAM, version: CHEMISTRY_EXAM.version };
+    for (const q of CHEMISTRY_EXAM_QUESTIONS) {
+      questionsOut.push({
+        id: q.id,
+        examId: q.examId,
+        order: q.order,
+        questionText: q.questionText,
+        options: q.options,
+        optionIds: q.options.map((_, oi) => `opt_${oi}`),
+        difficulty: q.difficulty,
+        source: q.source,
+        points: q.points,
+        questionType: q.questionType,
+      });
+      answerKeys[q.id] = {
+        correctAnswer: q.correctAnswer,
+        correctOptionId: `opt_${q.correctAnswer}`,
+        explanation: q.explanation,
+        hint: q.hint,
+        solutionSteps: q.solutionSteps || null,
+        formulaUsed: q.formulaUsed || null,
+        distractorAnalysis: q.distractorAnalysis || null,
+      };
+    }
+  }
+
+  if (questionsOut.length === 0 && hasServiceAccount && db) {
     try {
       const [qSnap, kSnap] = await Promise.all([
         db.collection('exams').doc(examId).collection('questions').get(),
@@ -246,11 +273,14 @@ export async function handleOfflinePackageRequest(params: {
           const keyData = keyMap.get(qDoc.id);
           const options: string[] = Array.isArray(qData.options) ? qData.options : [];
           const yusufOverride = examId === SURAH_YUSUF_EXAM_ID ? SURAH_YUSUF_CORRECT_KEYS[qDoc.id] : undefined;
+          const chemFallback =
+            examId === CHEMISTRY_EXAM_ID ? CHEMISTRY_EXAM_QUESTIONS.find((cq) => cq.id === qDoc.id) : undefined;
 
           const parsedCorrect =
             parseCorrectAnswerIndex(keyData?.correctAnswer, options) ??
             parseCorrectAnswerIndex(qData.correctAnswer, options) ??
-            (yusufOverride ? parseCorrectAnswerIndex(yusufOverride.correctAnswer, options) : null);
+            (yusufOverride ? parseCorrectAnswerIndex(yusufOverride.correctAnswer, options) : null) ??
+            (chemFallback ? chemFallback.correctAnswer : null);
 
           if (parsedCorrect === null) continue;
 
@@ -271,8 +301,8 @@ export async function handleOfflinePackageRequest(params: {
           answerKeys[qDoc.id] = {
             correctAnswer: parsedCorrect,
             correctOptionId: `opt_${parsedCorrect}`,
-            explanation: keyData?.explanation || qData.explanation || yusufOverride?.explanation || '',
-            hint: keyData?.hint || qData.hint || undefined,
+            explanation: keyData?.explanation || qData.explanation || yusufOverride?.explanation || chemFallback?.explanation || '',
+            hint: keyData?.hint || qData.hint || chemFallback?.hint || undefined,
             solutionSteps: keyData?.solutionSteps || qData.solutionSteps || null,
             formulaUsed: keyData?.formulaUsed || qData.formulaUsed || null,
             distractorAnalysis: keyData?.distractorAnalysis || qData.distractorAnalysis || null,

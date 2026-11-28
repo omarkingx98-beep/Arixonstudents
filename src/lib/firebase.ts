@@ -1008,23 +1008,33 @@ export async function fetchLeaderboard(
     }
 
     const snapshot = await getDocs(q);
-    let currentRank = 1;
+    const seenUids = new Set<string>();
     const entries: LeaderboardEntry[] = [];
-    
+
     snapshot.forEach((docSnapshot) => {
       const data = docSnapshot.data() as any;
+      const entryUid = String(data.uid || docSnapshot.id || '').trim();
+      if (!entryUid || seenUids.has(entryUid)) {
+        return;
+      }
+      seenUids.add(entryUid);
       const points = data[pointsField] ?? data.totalPoints ?? 0;
-      
+
       // Include users with rank, points and branch info
       entries.push({
-        uid: data.uid || docSnapshot.id,
+        uid: entryUid,
         username: data.username || 'طالب',
         displayName: data.displayName || data.username || 'طالب أريكسون',
         photoURL: data.photoURL,
         points: Number(points) || 0,
-        rank: currentRank++,
+        rank: 0,
         branch: data.branch || 'علمي',
       } as LeaderboardEntry & { branch?: string });
+    });
+
+    entries.sort((a, b) => b.points - a.points);
+    entries.forEach((entry, idx) => {
+      entry.rank = idx + 1;
     });
 
     return entries;

@@ -1,7 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useAdmin } from '../context/AdminContext';
+import { useOffline } from '../context/OfflineContext';
 import { getUserExamHistory } from '../lib/examService';
+import { normalizeAttemptMetrics } from '../lib/attemptMetrics';
 import { EditProfileModal } from './EditProfileModal';
 import type { ExamAttempt } from '../types';
 import { 
@@ -48,47 +50,84 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onSelectUser,
   onOpenUserSearch,
 }) => {
-  const { profile } = useAuth();
-  const { isAdmin, isSuperAdmin } = useAdmin();
+  const { profile, refreshProfile } = useAuth();
+  const { isAdmin } = useAdmin();
+  const { isOnline, isSyncing, syncAttemptNow } = useOffline();
   const [isEditing, setIsEditing] = useState(false);
   const [examHistory, setExamHistory] = useState<ExamAttempt[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(true);
   const [friends, setFriends] = useState<FriendItem[]>([]);
   const [isLoadingFriends, setIsLoadingFriends] = useState(false);
+  const autoReconciledIdsRef = useRef<Set<string>>(new Set());
 
-  const totalPoints = profile?.totalPoints ?? 0;
-  const examsCompleted = profile?.examsCompleted ?? 0;
-  const correctAnswers = profile?.correctAnswers ?? 0;
-  const wrongAnswers = profile?.wrongAnswers ?? 0;
+  // Reconcile official profile stats with enriched exam history if server stats lagged
+  const uniqueSubmittedExamIds = new Set(
+    examHistory.filter((a) => a.status === 'submitted').map((a) => a.examId)
+  );
+  const historyTotalPoints = Array.from(uniqueSubmittedExamIds).reduce((sum, examId) => {
+    const first = examHistory.find((a) => a.examId === examId && a.status === 'submitted');
+    if (!first) return sum;
+    return sum + normalizeAttemptMetrics(first).officialPointsEarned;
+  }, 0);
+  const historyCorrectTotal = Array.from(uniqueSubmittedExamIds).reduce((sum, examId) => {
+    const first = examHistory.find((a) => a.examId === examId && a.status === 'submitted');
+    if (!first) return sum;
+    return sum + normalizeAttemptMetrics(first).correctCount;
+  }, 0);
+  const historyWrongTotal = Array.from(uniqueSubmittedExamIds).reduce((sum, examId) => {
+    const first = examHistory.find((a) => a.examId === examId && a.status === 'submitted');
+    if (!first) return sum;
+    return sum + normalizeAttemptMetrics(first).wrongCount;
+  }, 0);
+
+  const totalPoints = Math.max(profile?.totalPoints ?? 0, historyTotalPoints);
+  const examsCompleted = Math.max(profile?.examsCompleted ?? 0, uniqueSubmittedExamIds.size);
+  const correctAnswers = Math.max(profile?.correctAnswers ?? 0, historyCorrectTotal);
+  const wrongAnswers = Math.max(profile?.wrongAnswers ?? 0, historyWrongTotal);
   const totalQuestions = correctAnswers + wrongAnswers;
   const accuracyFormatted = totalQuestions > 0 
     ? `${Math.round((correctAnswers / totalQuestions) * 100)}%` 
     : '0%';
 
-  // Load real exam history from Firestore
-  useEffect(() => {
-    let isMounted = true;
-    async function loadHistory() {
-      if (!profile?.uid) return;
-      setIsLoadingHistory(true);
-      try {
-        const history = await getUserExamHistory(profile.uid);
-        if (isMounted) {
-          setExamHistory(history);
-        }
-      } catch (err) {
-        console.error('Error loading user exam history:', err);
-      } finally {
-        if (isMounted) {
-          setIsLoadingHistory(false);
-        }
-      }
+  const loadHistory = React.useCallback(async () => {
+    if (!profile?.uid) return;
+    setIsLoadingHistory(true);
+    try {
+      const history = await getUserExamHistory(profile.uid);
+      setExamHistory(history);
+    } catch (err) {
+      console.error('Error loading user exam history:', err);
+    } finally {
+      setIsLoadingHistory(false);
     }
-    loadHistory();
-    return () => {
-      isMounted = false;
-    };
   }, [profile?.uid]);
+
+  // Load real exam history from Firestore & listen for sync completion
+  useEffect(() => {
+    void loadHistory();
+    const onSync = () => {
+      void loadHistory();
+      void refreshProfile().catch(() => {});
+    };
+    window.addEventListener('arixon:offline-sync-complete', onSync);
+    return () => {
+      window.removeEventListener('arixon:offline-sync-complete', onSync);
+    };
+  }, [loadHistory, refreshProfile]);
+
+  // Auto-sync any pending/corrupt attempt visible in history while online so Profile & Leaderboard match
+  useEffect(() => {
+    if (!isOnline || isSyncing || examHistory.length === 0) return;
+    const candidate = examHistory.find((att) => {
+      if (autoReconciledIdsRef.current.has(att.id)) return false;
+      const m = normalizeAttemptMetrics(att);
+      return m.isProvisional || m.needsSyncOrRepair;
+    });
+    if (candidate) {
+      autoReconciledIdsRef.current.add(candidate.id);
+      syncAttemptNow(candidate).catch(() => {});
+    }
+  }, [examHistory, isOnline, isSyncing, syncAttemptNow]);
 
   // Load friends list from Firestore
   useEffect(() => {
@@ -288,7 +327,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         {!isLoadingHistory && examHistory.length > 0 && (
           <div className="space-y-3">
             {examHistory.map((att) => {
-              const score = att.score ?? 0;
+              const m = normalizeAttemptMetrics(att);
+              const score = m.score;
               const dateFormatted = formatDate(att.submittedAt);
 
               return (
@@ -307,10 +347,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         <Calendar className="w-3 h-3" />
                         {dateFormatted}
                       </span>
-                      <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-md flex items-center gap-1">
-                        <CheckCircle2 className="w-3 h-3" />
-                        <span>مكتمل</span>
-                      </span>
+                      {m.isProvisional ? (
+                        <span className="text-xs font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 px-2 py-0.5 rounded-md flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          <span>بانتظار المزامنة</span>
+                        </span>
+                      ) : (
+                        <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-md flex items-center gap-1">
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>مكتمل</span>
+                        </span>
+                      )}
                     </div>
 
                     <h3 className="font-bold text-sm sm:text-base text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
@@ -318,9 +365,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     </h3>
 
                     <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
-                      <span>الإجابات الصحيحة: {att.correctAnswers}</span>
+                      <span>الإجابات الصحيحة: {m.correctCount}</span>
                       <span>•</span>
-                      <span>النقاط المكتسبة: +{att.pointsEarned}</span>
+                      <span>{m.isProvisional ? 'النقاط قيد المزامنة' : `النقاط المكتسبة: +${m.officialPointsEarned}`}</span>
                     </div>
                   </div>
 
@@ -330,7 +377,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         {score}%
                       </span>
                       <span className="text-[11px] text-slate-400 block">
-                        {score} / 100
+                        {m.earnedMarks} / {m.totalMarks}
                       </span>
                     </div>
 

@@ -2,6 +2,12 @@ import React, { useState, useEffect } from 'react';
 import type { ExamAttempt, QuestionReview } from '../types';
 import { getAttemptReviews } from '../lib/examService';
 import { getPendingSubmissionById } from '../lib/offlineDb';
+import {
+  isCorruptChemistryReviewList,
+  normalizeAttemptMetrics,
+  repairChemistryReviewsIfNeeded,
+  extractAnswersMapFromAttempt,
+} from '../lib/attemptMetrics';
 import { 
   CheckCircle2, 
   XCircle, 
@@ -25,13 +31,20 @@ export const ExamReviewView: React.FC<ExamReviewViewProps> = ({
   userId,
   onBack,
 }) => {
-  const initialReviews = (attempt as any).reviews || [];
+  const rawInitialReviews: QuestionReview[] = (attempt as any).reviews || [];
+  const initialReviews = repairChemistryReviewsIfNeeded(
+    attempt.examId,
+    rawInitialReviews,
+    extractAnswersMapFromAttempt(attempt, rawInitialReviews)
+  );
   // Detect if review contains ministerial fallback questions on a custom/different exam
   const hasMismatch = 
     (attempt.examId !== 'exam_physics_tw2009_01' && 
      initialReviews.some((r: any) => r.questionText?.includes('الزخم الخطي') || r.questionId === 'q1')) ||
     (attempt.examId !== 'exam_arabic_tw2009_01' && 
-     initialReviews.some((r: any) => r.questionId?.startsWith('lit_') || r.questionText?.includes('كم الاستفهامية') || r.questionText?.includes('البحر الخفيف')));
+     initialReviews.some((r: any) => r.questionId?.startsWith('lit_') || r.questionText?.includes('كم الاستفهامية') || r.questionText?.includes('البحر الخفيف'))) ||
+    (attempt.examId !== 'exam_chemistry_quantum_01' &&
+     initialReviews.some((r: any) => r.questionId?.startsWith('chem_')));
 
   const isProvisional = Boolean(
     attempt.isProvisional ||
@@ -45,14 +58,21 @@ export const ExamReviewView: React.FC<ExamReviewViewProps> = ({
 
   useEffect(() => {
     let isMounted = true;
-    if (hasMismatch || !reviews || reviews.length === 0) {
+    const needsChemRepair = isCorruptChemistryReviewList(attempt.examId, reviews);
+    if (hasMismatch || needsChemRepair || !reviews || reviews.length === 0) {
       async function loadReviews() {
         setIsLoading(true);
         try {
           if (attempt.id.startsWith('offline_')) {
             const pending = await getPendingSubmissionById(userId, attempt.id);
             if (pending?.provisionalAttempt?.reviews && isMounted) {
-              setReviews(pending.provisionalAttempt.reviews);
+              setReviews(
+                repairChemistryReviewsIfNeeded(
+                  attempt.examId,
+                  pending.provisionalAttempt.reviews,
+                  pending.answersMap
+                )
+              );
               return;
             }
           }
@@ -71,7 +91,7 @@ export const ExamReviewView: React.FC<ExamReviewViewProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [attempt.id, userId, hasMismatch]);
+  }, [attempt.id, attempt.examId, userId, hasMismatch]);
 
   const filteredReviews = (reviews || []).filter((q) => {
     if (filterMode === 'correct') return q.isCorrect;
@@ -80,10 +100,13 @@ export const ExamReviewView: React.FC<ExamReviewViewProps> = ({
     return true;
   });
 
-  const correctCount = reviews.filter((r) => r.isCorrect).length;
-  const totalCount = reviews.length || (attempt as any).questionCount || 15;
-  const calculatedScore = totalCount > 0 ? Math.min(100, Math.round((correctCount / totalCount) * 100)) : (attempt.score ?? 0);
-  const earnedPoints = reviews.reduce((sum, r) => sum + (r.isCorrect ? (r.points || 5) : 0), 0);
+  const metrics = normalizeAttemptMetrics(attempt, reviews);
+  const correctCount = metrics.correctCount;
+  const wrongCount = metrics.wrongCount;
+  const unansweredCount = metrics.unansweredCount;
+  const totalCount = metrics.totalQuestions;
+  const calculatedScore = metrics.score;
+  const earnedPoints = metrics.pointsEarned;
 
   const optionLetters = ['أ', 'ب', 'ج', 'د'];
 
@@ -132,7 +155,7 @@ export const ExamReviewView: React.FC<ExamReviewViewProps> = ({
           }`}
         >
           <CheckCircle2 className="w-3.5 h-3.5" />
-          <span>الصحيحة ({attempt.correctAnswers || 0})</span>
+          <span>الصحيحة ({correctCount})</span>
         </button>
 
         <button
@@ -144,7 +167,7 @@ export const ExamReviewView: React.FC<ExamReviewViewProps> = ({
           }`}
         >
           <XCircle className="w-3.5 h-3.5" />
-          <span>الخاطئة ({attempt.wrongAnswers || 0})</span>
+          <span>الخاطئة ({wrongCount})</span>
         </button>
 
         <button
@@ -156,7 +179,7 @@ export const ExamReviewView: React.FC<ExamReviewViewProps> = ({
           }`}
         >
           <HelpCircle className="w-3.5 h-3.5" />
-          <span>غير مجابة ({attempt.unanswered || 0})</span>
+          <span>غير مجابة ({unansweredCount})</span>
         </button>
       </div>
 

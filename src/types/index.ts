@@ -165,6 +165,7 @@ export interface ExamAttempt {
   overtimeExceeded?: boolean;
   isProvisional?: boolean;
   answeredCount?: number;
+  answers?: Record<string, number | string>;
 }
 
 export interface QuestionAnswer {

@@ -19,6 +19,17 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ onSelectUser }
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [cachedUpdatedAt, setCachedUpdatedAt] = useState<string | null>(null);
   const [offlineNoCache, setOfflineNoCache] = useState<boolean>(false);
+  const [syncRefreshTick, setSyncRefreshTick] = useState<number>(0);
+
+  useEffect(() => {
+    const handleSyncComplete = () => {
+      setSyncRefreshTick((prev) => prev + 1);
+    };
+    window.addEventListener('arixon:offline-sync-complete', handleSyncComplete);
+    return () => {
+      window.removeEventListener('arixon:offline-sync-complete', handleSyncComplete);
+    };
+  }, []);
 
   useEffect(() => {
     let isMounted = true;
@@ -92,7 +103,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ onSelectUser }
     return () => {
       isMounted = false;
     };
-  }, [period, branchFilter, user, profile?.uid, isOnline]);
+  }, [period, branchFilter, user, profile?.uid, isOnline, syncRefreshTick]);
 
   return (
     <div className="space-y-6 pb-20 md:pb-8">

@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { doc, getDoc, runTransaction, setDoc, updateDoc } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, query, runTransaction, setDoc, where } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
 import { useAuth } from './AuthContext';
 import {
@@ -8,7 +8,9 @@ import {
   upsertPendingSubmission,
   type PendingSubmissionRecord,
 } from '../lib/offlineDb';
-import type { UserProfile } from '../types';
+import { getSavedAnswersForAttempt } from '../lib/examService';
+import { extractAnswersMapFromAttempt } from '../lib/attemptMetrics';
+import type { ExamAttempt, UserProfile } from '../types';
 
 const BACKOFF_MS = [5000, 15000, 45000, 120000, 300000];
 
@@ -20,6 +22,7 @@ export interface SyncSuccessNotification {
   pointsAwarded: number;
   message: string;
   syncedAt: number;
+  attempt?: ExamAttempt;
 }
 
 interface OfflineContextType {
@@ -27,9 +30,12 @@ interface OfflineContextType {
   pendingSubmissions: PendingSubmissionRecord[];
   isSyncing: boolean;
   lastSyncNotification: SyncSuccessNotification | null;
+  lastSyncError: string | null;
   dismissSyncNotification: () => void;
+  clearSyncError: () => void;
   refreshPendingQueue: () => Promise<void>;
   syncNow: (forceAll?: boolean) => Promise<void>;
+  syncAttemptNow: (attempt: ExamAttempt) => Promise<ExamAttempt | null>;
 }
 
 const OfflineContext = createContext<OfflineContextType | undefined>(undefined);
@@ -110,6 +116,7 @@ export const OfflineProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [lastSyncNotification, setLastSyncNotification] =
     useState<SyncSuccessNotification | null>(null);
+  const [lastSyncError, setLastSyncError] = useState<string | null>(null);
 
   const syncingRef = useRef<boolean>(false);
   const uidRef = useRef<string | null>(null);
@@ -140,13 +147,220 @@ export const OfflineProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setLastSyncNotification(null);
   }, []);
 
+  const clearSyncError = useCallback(() => {
+    setLastSyncError(null);
+  }, []);
+
+  const syncAttemptNow = useCallback(
+    async (attempt: ExamAttempt): Promise<ExamAttempt | null> => {
+      const uid = uidRef.current;
+      if (!uid) throw new Error('يرجى تسجيل الدخول لإتمام المزامنة.');
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        throw new Error('لا يوجد اتصال بالإنترنت حالياً. يرجى الاتصال بالإنترنت ثم إعادة المحاولة.');
+      }
+      if (syncingRef.current) return null;
+
+      syncingRef.current = true;
+      setIsSyncing(true);
+      setLastSyncError(null);
+
+      try {
+        const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+        if (!idToken) {
+          throw new Error('تعذر التحقق من جلسة المصادقة. أعد تسجيل الدخول وحاول مجدداً.');
+        }
+
+        const queue = await getPendingSubmissionsForUser(uid);
+        const queuedItem = queue.find((item) => item.id === attempt.id);
+        const subAnswers = await getSavedAnswersForAttempt(attempt.id).catch(() => ({}));
+        const attemptAnswers = extractAnswersMapFromAttempt(attempt);
+        const mergedAnswers = {
+          ...subAnswers,
+          ...attemptAnswers,
+          ...(queuedItem?.answersMap || {}),
+        };
+
+        const startedAt = queuedItem?.startedAt || attempt.startedAt || new Date().toISOString();
+        const endedAt = queuedItem?.endedAt || attempt.submittedAt || new Date().toISOString();
+        let durationSeconds =
+          queuedItem?.durationSeconds ||
+          (attempt as any).durationUsed ||
+          attempt.durationSeconds ||
+          0;
+        if (durationSeconds <= 0 && startedAt && endedAt) {
+          const sMs = new Date(startedAt).getTime();
+          const eMs = new Date(endedAt).getTime();
+          if (!Number.isNaN(sMs) && !Number.isNaN(eMs) && eMs >= sMs) {
+            durationSeconds = Math.max(1, Math.round((eMs - sMs) / 1000));
+          }
+        }
+
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 20000);
+
+        const res = await fetch('/api/exams/grade', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            attemptId: attempt.id,
+            source: attempt.id.startsWith('offline_') ? 'offline' : ((attempt as any).source || 'online'),
+            examVersion: attempt.examVersion || queuedItem?.examVersion || 1,
+            startedAt,
+            endedAt,
+            durationSeconds,
+            answers: mergedAnswers,
+            clientAttemptData: queuedItem?.clientAttemptData || {
+              ...attempt,
+              userId: uid,
+              answers: mergedAnswers,
+              durationUsed: durationSeconds,
+              durationSeconds,
+            },
+          }),
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || (!json.ok && !json.success)) {
+          const msg = json?.message || json?.error || `فشلت المزامنة مع الخادم (HTTP ${res.status})`;
+          setLastSyncError(msg);
+          throw new Error(msg);
+        }
+
+        await syncClientSideFallbackIfNeeded(uid, json);
+        await deletePendingSubmission(attempt.id).catch(() => {});
+
+        const gradedAttempt: ExamAttempt = {
+          ...(json.attempt || attempt),
+          id: attempt.id,
+          status: 'submitted',
+          isProvisional: false,
+          reviews: json.reviews || json.attempt?.reviews || attempt.reviews || [],
+        };
+        const finalScore = Number(gradedAttempt.score ?? 0);
+        const ptsAwarded = Number(json.pointsAwarded ?? gradedAttempt.pointsEarned ?? 0);
+
+        try {
+          localStorage.setItem(`arixon_attempt_${attempt.id}`, JSON.stringify(gradedAttempt));
+          if (gradedAttempt.examId) {
+            localStorage.setItem(
+              `arixon_completed_${uid}_${gradedAttempt.examId}`,
+              JSON.stringify({
+                attemptId: attempt.id,
+                examId: gradedAttempt.examId,
+                userId: uid,
+                score: finalScore,
+                status: 'completed',
+                submittedAt: gradedAttempt.submittedAt || new Date().toISOString(),
+              })
+            );
+          }
+        } catch {}
+
+        const notif: SyncSuccessNotification = {
+          attemptId: attempt.id,
+          examId: gradedAttempt.examId || attempt.examId,
+          examTitle: gradedAttempt.examTitle || attempt.examTitle || '',
+          score: finalScore,
+          pointsAwarded: ptsAwarded,
+          message: `تمت المزامنة: نتيجتك النهائية ${finalScore}% (${gradedAttempt.correctCount ?? gradedAttempt.correctAnswers ?? 0} صحيحة)${ptsAwarded > 0 ? ` والنقاط +${ptsAwarded}` : ''}`,
+          syncedAt: Date.now(),
+          attempt: gradedAttempt,
+        };
+        setLastSyncNotification(notif);
+
+        await refreshPendingQueue();
+        try {
+          await refreshProfile();
+        } catch {}
+
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('arixon:offline-sync-complete', {
+              detail: notif,
+            })
+          );
+        }
+
+        return gradedAttempt;
+      } catch (err: any) {
+        const msg =
+          err?.name === 'AbortError'
+            ? 'انتهت مهلة الاتصال بالخادم (20 ثانية). يرجى المحاولة مرة أخرى.'
+            : err?.message || 'تعذر مزامنة النتيجة مع الخادم.';
+        setLastSyncError(msg);
+        throw new Error(msg);
+      } finally {
+        syncingRef.current = false;
+        setIsSyncing(false);
+      }
+    },
+    [refreshPendingQueue, refreshProfile]
+  );
+
   const syncNow = useCallback(
     async (forceAll = false) => {
       const uid = uidRef.current;
       if (!uid || syncingRef.current) return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
-      const queue = await getPendingSubmissionsForUser(uid);
+      setLastSyncError(null);
+      let queue = await getPendingSubmissionsForUser(uid);
+
+      // Also discover Firestore submitted_pending attempts not yet in IndexedDB queue
+      if (forceAll || queue.length === 0) {
+        try {
+          const pendingSnap = await getDocs(
+            query(
+              collection(db, 'attempts'),
+              where('userId', '==', uid),
+              where('status', '==', 'submitted_pending')
+            )
+          );
+          for (const d of pendingSnap.docs) {
+            if (!queue.some((qItem) => qItem.id === d.id)) {
+              const att = { ...(d.data() as ExamAttempt), id: d.id };
+              const subAns = await getSavedAnswersForAttempt(d.id).catch(() => ({}));
+              const mergedAns = { ...subAns, ...extractAnswersMapFromAttempt(att) };
+              const answersMapOpt: Record<string, string> = {};
+              Object.entries(mergedAns).forEach(([qId, idx]) => {
+                if (typeof idx === 'number' && idx >= 0) {
+                  answersMapOpt[qId] = `opt_${idx}`;
+                }
+              });
+              const startedAt = att.startedAt || att.submittedAt || new Date().toISOString();
+              const endedAt = att.submittedAt || new Date().toISOString();
+              const dur =
+                (att as any).durationUsed ||
+                att.durationSeconds ||
+                Math.max(1, Math.round((new Date(endedAt).getTime() - new Date(startedAt).getTime()) / 1000)) ||
+                60;
+              await upsertPendingSubmission({
+                id: d.id,
+                uid,
+                examId: att.examId || '',
+                examTitle: att.examTitle || '',
+                examVersion: Number(att.examVersion || 1),
+                startedAt,
+                endedAt,
+                durationSeconds: dur,
+                answersMap: answersMapOpt,
+                provisionalAttempt: att,
+                clientAttemptData: { ...att, answers: mergedAns, durationUsed: dur, durationSeconds: dur },
+                createdAt: endedAt,
+                retryCount: 0,
+                nextRetryAt: 0,
+              });
+            }
+          }
+          queue = await getPendingSubmissionsForUser(uid);
+        } catch {}
+      }
+
       if (queue.length === 0) {
         setPendingSubmissions([]);
         return;
@@ -247,6 +461,13 @@ export const OfflineProvider: React.FC<{ children: React.ReactNode }> = ({ child
                   pointsAwarded: ptsAwarded,
                   message: `تمت المزامنة: نتيجتك النهائية ${finalScore}% والنقاط +${ptsAwarded}`,
                   syncedAt: Date.now(),
+                  attempt: {
+                    ...gradedAttempt,
+                    id: item.id,
+                    status: 'submitted',
+                    isProvisional: false,
+                    reviews: json.reviews || gradedAttempt.reviews || [],
+                  },
                 };
               }
             } else {
@@ -271,11 +492,13 @@ export const OfflineProvider: React.FC<{ children: React.ReactNode }> = ({ child
             if (!nextEarliestRetry || nextRetryAt < nextEarliestRetry) {
               nextEarliestRetry = nextRetryAt;
             }
+            const errMsg = err?.message || 'تعذر الاتصال بالخادم';
+            setLastSyncError(errMsg);
             await upsertPendingSubmission({
               ...item,
               retryCount: nextRetry,
               nextRetryAt,
-              lastError: err?.message || 'تعذر الاتصال بالخادم',
+              lastError: errMsg,
             });
           }
         }
@@ -362,9 +585,12 @@ export const OfflineProvider: React.FC<{ children: React.ReactNode }> = ({ child
         pendingSubmissions,
         isSyncing,
         lastSyncNotification,
+        lastSyncError,
         dismissSyncNotification,
+        clearSyncError,
         refreshPendingQueue,
         syncNow,
+        syncAttemptNow,
       }}
     >
       {children}

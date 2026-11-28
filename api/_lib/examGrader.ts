@@ -174,7 +174,18 @@ export function parseCorrectAnswerIndex(rawCorrect: any, options: string[] = [])
   return null;
 }
 
-export type ResolvedKeySource = 'answerKeys' | 'questions' | 'yusufOverride' | 'missing';
+export type ResolvedKeySource = 'answerKeys' | 'questions' | 'yusufOverride' | 'chemistryBuiltin' | 'missing';
+
+export function hasCorruptChemistryReviews(examId: string, reviews: any): boolean {
+  if (examId !== CHEMISTRY_EXAM_ID || !Array.isArray(reviews) || reviews.length === 0) {
+    return false;
+  }
+  const byId = new Map(CHEMISTRY_EXAM_QUESTIONS.map((q) => [q.id, q]));
+  return reviews.some((r: any) => {
+    const canon = byId.get(r?.questionId);
+    return Boolean(canon && Number(r?.correctAnswer) !== Number(canon.correctAnswer));
+  });
+}
 
 export function resolveQuestionAnswerKey(params: {
   examId: string;
@@ -192,6 +203,9 @@ export function resolveQuestionAnswerKey(params: {
   const { examId, questionId, qData, keyData } = params;
   const options = params.options ?? (Array.isArray(qData?.options) ? qData.options : []);
   const yusufOverride = examId === SURAH_YUSUF_EXAM_ID ? SURAH_YUSUF_CORRECT_KEYS[questionId] : undefined;
+  const chemBuiltin = examId === CHEMISTRY_EXAM_ID
+    ? CHEMISTRY_EXAM_QUESTIONS.find((q) => q.id === questionId)
+    : undefined;
 
   if (keyData && keyData.correctAnswer !== undefined && keyData.correctAnswer !== null) {
     const idx = parseCorrectAnswerIndex(keyData.correctAnswer, options);
@@ -227,6 +241,19 @@ export function resolveQuestionAnswerKey(params: {
         index: idx,
         optionId: `opt_${idx}`,
         sourceUsed: 'yusufOverride',
+        fallbackUsed: true,
+      };
+    }
+  }
+
+  if (chemBuiltin !== undefined) {
+    const idx = parseCorrectAnswerIndex(chemBuiltin.correctAnswer, options);
+    if (idx !== null) {
+      return {
+        rawKey: chemBuiltin.correctAnswer,
+        index: idx,
+        optionId: `opt_${idx}`,
+        sourceUsed: 'chemistryBuiltin',
         fallbackUsed: true,
       };
     }
@@ -439,9 +466,78 @@ export async function gradeAndSubmitExam(params: {
       };
     }
 
-    // 3. Idempotency Check: if already submitted and not forcing regrade, return existing result without duplicate points
+    // Recover & merge answers from request body, attemptData.answers, subcollection attempts/{id}/answers, and reviews
+    const effectiveAnswers: Record<string, number | string | null> = {};
+    if (attemptData.answers && typeof attemptData.answers === 'object') {
+      for (const [k, v] of Object.entries(attemptData.answers)) {
+        if (v !== null && v !== undefined) effectiveAnswers[k] = v as any;
+      }
+    }
+    if (Array.isArray(attemptData.reviews)) {
+      for (const rev of attemptData.reviews) {
+        if (rev?.questionId && effectiveAnswers[rev.questionId] === undefined) {
+          if (rev.studentAnswer !== null && rev.studentAnswer !== undefined) {
+            effectiveAnswers[rev.questionId] = rev.studentAnswer;
+          } else if (rev.studentOptionId) {
+            effectiveAnswers[rev.questionId] = rev.studentOptionId;
+          }
+        }
+      }
+    }
+    if (Object.keys(effectiveAnswers).length === 0 || forceRegrade || attemptData.status === 'submitted_pending') {
+      if (hasServiceAccount && db) {
+        try {
+          const ansSnap = await withTimeout(
+            db.collection('attempts').doc(attemptId).collection('answers').get(),
+            3000,
+            'FETCH_SUB_ANSWERS'
+          );
+          ansSnap.docs.forEach((ad) => {
+            const d = ad.data();
+            const qKey = d.questionId || ad.id;
+            const val = d.selectedAnswer !== undefined ? d.selectedAnswer : d.selectedOptionIndex;
+            if (val !== null && val !== undefined && effectiveAnswers[qKey] === undefined) {
+              effectiveAnswers[qKey] = val;
+            }
+          });
+        } catch {}
+      } else if (params.idToken) {
+        try {
+          const restAns = await getRestCollection(`attempts/${attemptId}/answers`, params.idToken);
+          restAns.forEach((ad) => {
+            const qKey = ad.data?.questionId || ad.id;
+            const val = ad.data?.selectedAnswer !== undefined ? ad.data.selectedAnswer : ad.data?.selectedOptionIndex;
+            if (val !== null && val !== undefined && effectiveAnswers[qKey] === undefined) {
+              effectiveAnswers[qKey] = val;
+            }
+          });
+        } catch {}
+      }
+    }
+    // Caller-supplied answers override older stored entries when non-null
+    for (const [k, v] of Object.entries(answers || {})) {
+      if (v !== null && v !== undefined) {
+        effectiveAnswers[k] = v;
+      }
+    }
+
+    // 3. Idempotency Check: return existing result unless forceRegrade or safe owner self-healing is warranted
     currentStep = 'IDEMPOTENCY_CHECK';
-    if (attemptData.status === 'submitted' && !forceRegrade) {
+    const hasAnyStudentAnswer = Object.values(effectiveAnswers).some((v) => v !== null && v !== undefined);
+    const storedScoreNum = Number(attemptData.score ?? 0);
+    const storedReviewsEmpty = !Array.isArray(attemptData.reviews) || attemptData.reviews.length === 0;
+    const storedChemCorrupt = hasCorruptChemistryReviews(attemptData.examId || '', attemptData.reviews);
+    const isBrokenSubmittedAttempt = Boolean(
+      attemptData.status === 'submitted' &&
+      !forceRegrade &&
+      attemptData.userId === userId &&
+      ((storedScoreNum === 0 && hasAnyStudentAnswer) ||
+        (storedReviewsEmpty && hasAnyStudentAnswer) ||
+        storedChemCorrupt)
+    );
+    const isSelfHealingRegrade = Boolean(isBrokenSubmittedAttempt);
+
+    if (attemptData.status === 'submitted' && !forceRegrade && !isSelfHealingRegrade) {
       console.log(`[ExamGrader] Attempt ${attemptId} is already submitted. Returning existing result (idempotent).`);
       return {
         ok: true,
@@ -474,9 +570,13 @@ export async function gradeAndSubmitExam(params: {
     if (!examMeta && examId === CHEMISTRY_EXAM_ID) {
       examMeta = { ...CHEMISTRY_EXAM };
     }
+    if (examId === CHEMISTRY_EXAM_ID && Number(examMeta?.version || 1) < Number(CHEMISTRY_EXAM.version || 2)) {
+      examMeta = { ...(examMeta || {}), ...CHEMISTRY_EXAM, version: CHEMISTRY_EXAM.version };
+      questionsWithKeys = CHEMISTRY_EXAM_QUESTIONS;
+    }
 
     // 4a. Fetch from Admin Firestore SDK
-    if (hasServiceAccount && db && examId) {
+    if (questionsWithKeys.length === 0 && hasServiceAccount && db && examId) {
       try {
         const qSnap = await withTimeout(
           db.collection('exams').doc(examId).collection('questions').get(),
@@ -696,10 +796,10 @@ export async function gradeAndSubmitExam(params: {
 
     // Student answer matching
     let studentAns: any = null;
-    if (answers[q.id] !== undefined && answers[q.id] !== null) {
-      studentAns = answers[q.id];
-    } else if (answers[q.id.toLowerCase()] !== undefined && answers[q.id.toLowerCase()] !== null) {
-      studentAns = answers[q.id.toLowerCase()];
+    if (effectiveAnswers[q.id] !== undefined && effectiveAnswers[q.id] !== null) {
+      studentAns = effectiveAnswers[q.id];
+    } else if (effectiveAnswers[q.id.toLowerCase()] !== undefined && effectiveAnswers[q.id.toLowerCase()] !== null) {
+      studentAns = effectiveAnswers[q.id.toLowerCase()];
     }
 
     let studentOptionId: string | null = null;
@@ -845,8 +945,8 @@ export async function gradeAndSubmitExam(params: {
     } catch {}
   }
 
-  let pointsAwarded = isFirstCompletion ? pointsCalculated : (forceRegrade ? pointsCalculated : 0);
-  let deltaPoints = forceRegrade ? (pointsCalculated - previousPointsEarned) : pointsAwarded;
+  let pointsAwarded = isFirstCompletion ? pointsCalculated : ((forceRegrade || isSelfHealingRegrade) ? pointsCalculated : 0);
+  let deltaPoints = (forceRegrade || isSelfHealingRegrade) ? (pointsCalculated - previousPointsEarned) : pointsAwarded;
 
   // 6. Write to Firestore Atomic Batch/Transaction
   currentStep = 'WRITE_RESULTS_AND_POINTS';
@@ -861,9 +961,10 @@ export async function gradeAndSubmitExam(params: {
     totalPoints: attemptData.totalPoints || examMeta?.totalPoints || pointsCalculated || totalQuestions * 10,
     source: effectiveSource,
     status: 'submitted',
+    pendingReason: null,
     startedAt: startedAtVal || nowIso,
     submittedAt: params.endedAt || attemptData.submittedAt || nowIso,
-    regradedAt: forceRegrade ? nowIso : (attemptData.regradedAt || null),
+    regradedAt: (forceRegrade || isSelfHealingRegrade) ? nowIso : (attemptData.regradedAt || null),
     score: scorePercent,
     questionCount: totalQuestions,
     correctCount,
@@ -875,7 +976,7 @@ export async function gradeAndSubmitExam(params: {
     answeredCount,
     durationUsed,
     durationSeconds: durationUsed,
-    pointsEarned: forceRegrade ? pointsCalculated : pointsAwarded,
+    pointsEarned: (forceRegrade || isSelfHealingRegrade) ? pointsCalculated : pointsAwarded,
     flagged,
     ...(flagReason ? { flagReason } : {}),
     overtimeExceeded,
@@ -883,7 +984,7 @@ export async function gradeAndSubmitExam(params: {
     clientExamVersion,
     serverExamVersion,
     examVersion: serverExamVersion,
-    answers,
+    answers: effectiveAnswers,
     reviews,
   };
 
@@ -913,12 +1014,20 @@ export async function gradeAndSubmitExam(params: {
               uData.completedExamIds && Array.isArray(uData.completedExamIds) && uData.completedExamIds.includes(examId);
 
             // If already completed in past (either via completedExamIds or prior submitted attempt) and not regrading, 0 points
-            if (!forceRegrade && (alreadyInCompletedList || hasPriorSubmittedDoc)) {
+            if (!forceRegrade && !isSelfHealingRegrade && (alreadyInCompletedList || hasPriorSubmittedDoc)) {
               isFirstCompletion = false;
               pointsAwarded = 0;
               deltaPoints = 0;
               updatedAttempt.pointsEarned = 0;
               updatedAttempt.isRetake = true;
+            } else if (isSelfHealingRegrade && hasPriorSubmittedDoc && !alreadyInCompletedList) {
+              // Prior attempt already submitted and points handled elsewhere
+              isFirstCompletion = false;
+              deltaPoints = pointsCalculated - previousPointsEarned;
+            } else if (isSelfHealingRegrade && !alreadyInCompletedList) {
+              // Prior broken save never credited users/{uid}
+              isFirstCompletion = true;
+              deltaPoints = pointsCalculated;
             }
 
             const currentTotal = uData.totalPoints || 0;
@@ -928,14 +1037,18 @@ export async function gradeAndSubmitExam(params: {
 
             const prevCorrect = Number(attemptData.correctCount) || Number(attemptData.correctAnswers) || 0;
             const prevWrong = Number(attemptData.wrongCount) || Number(attemptData.wrongAnswers) || 0;
-            const deltaCorrect = forceRegrade ? (correctCount - prevCorrect) : correctCount;
-            const deltaWrong = forceRegrade ? (wrongCount - prevWrong) : wrongCount;
+            const wasPreviouslySubmittedAndCredited = Boolean(
+              attemptData.status === 'submitted' && alreadyInCompletedList
+            );
+            const deltaCorrect = (forceRegrade || wasPreviouslySubmittedAndCredited) ? (correctCount - prevCorrect) : correctCount;
+            const deltaWrong = (forceRegrade || wasPreviouslySubmittedAndCredited) ? (wrongCount - prevWrong) : wrongCount;
+            const examsIncrement = !alreadyInCompletedList && !hasPriorSubmittedDoc ? 1 : 0;
 
             transaction.update(userRef, {
               totalPoints: Math.max(0, currentTotal + deltaPoints),
               weeklyPoints: Math.max(0, (uData.weeklyPoints || 0) + deltaPoints),
               monthlyPoints: Math.max(0, (uData.monthlyPoints || 0) + deltaPoints),
-              examsCompleted: currentExams + (isFirstCompletion ? 1 : 0),
+              examsCompleted: Math.max(examsIncrement, currentExams + examsIncrement),
               correctAnswers: Math.max(0, currentCorrect + deltaCorrect),
               wrongAnswers: Math.max(0, currentWrong + deltaWrong),
               completedExamIds: FieldValue.arrayUnion(examId),
@@ -949,7 +1062,9 @@ export async function gradeAndSubmitExam(params: {
               uid: userId,
               totalPoints: Math.max(0, currentTotal + deltaPoints),
               points: Math.max(0, currentTotal + deltaPoints),
-              examsCompleted: currentExams + (isFirstCompletion ? 1 : 0),
+              weeklyPoints: Math.max(0, (uData.weeklyPoints || 0) + deltaPoints),
+              monthlyPoints: Math.max(0, (uData.monthlyPoints || 0) + deltaPoints),
+              examsCompleted: Math.max(examsIncrement, currentExams + examsIncrement),
               correctAnswers: Math.max(0, currentCorrect + deltaCorrect),
               wrongAnswers: Math.max(0, currentWrong + deltaWrong),
               updatedAt: nowIso,
@@ -992,7 +1107,7 @@ export async function gradeAndSubmitExam(params: {
         versionMismatch,
         clientExamVersion,
         serverExamVersion,
-        answers,
+        answers: effectiveAnswers,
         reviews,
       }, params.idToken);
       if (patchOk) {

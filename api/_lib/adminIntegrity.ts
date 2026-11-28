@@ -13,6 +13,9 @@ import {
   ISLAMIC_EXAM_ID, 
   ISLAMIC_EXAM_QUESTIONS, 
   ISLAMIC_EXAM,
+  CHEMISTRY_EXAM_ID,
+  CHEMISTRY_EXAM,
+  CHEMISTRY_EXAM_QUESTIONS,
   SURAH_YUSUF_EXAM_ID,
   SURAH_YUSUF_CORRECT_KEYS,
 } from './examData.js';
@@ -223,6 +226,7 @@ export async function auditExamIntegrity(
   const isMinisterialPhysics = examId === FIRST_EXAM_ID || examId === 'exam_physics_tw2009_01';
   const isMinisterialArabic = examId === LITERARY_EXAM_ID || examId === 'exam_arabic_tw2009_01';
   const isMinisterialIslamic = examId === ISLAMIC_EXAM_ID || examId === 'exam_islamic_tw2009_01';
+  const isMinisterialChemistry = examId === CHEMISTRY_EXAM_ID;
 
   let examDoc: any = null;
   let questions: any[] = [];
@@ -260,8 +264,9 @@ export async function auditExamIntegrity(
     }
   }
 
-  // Fallback to embedded canonical data if missing from Firestore
-  if (!examDoc || questions.length === 0) {
+  // Fallback to embedded canonical data if missing from Firestore or stale Chemistry v1
+  const isStaleChemV1 = isMinisterialChemistry && Number(examDoc?.version || 1) < Number(CHEMISTRY_EXAM.version || 2);
+  if (!examDoc || questions.length === 0 || isStaleChemV1) {
     if (isMinisterialPhysics) {
       examDoc = FIRST_EXAM;
       questions = FIRST_EXAM_QUESTIONS;
@@ -273,6 +278,16 @@ export async function auditExamIntegrity(
     } else if (isMinisterialIslamic) {
       examDoc = ISLAMIC_EXAM;
       questions = ISLAMIC_EXAM_QUESTIONS;
+      source = 'embedded';
+    } else if (isMinisterialChemistry) {
+      examDoc = CHEMISTRY_EXAM;
+      questions = CHEMISTRY_EXAM_QUESTIONS;
+      answerKeys = CHEMISTRY_EXAM_QUESTIONS.map((q) => ({
+        id: q.id,
+        questionId: q.id,
+        correctAnswer: q.correctAnswer,
+        explanation: q.explanation,
+      }));
       source = 'embedded';
     }
   }
@@ -553,6 +568,7 @@ export async function migrateEmbeddedExamsToFirestore(params: {
     { exam: FIRST_EXAM, questions: FIRST_EXAM_QUESTIONS },
     { exam: LITERARY_EXAM, questions: LITERARY_EXAM_QUESTIONS },
     { exam: ISLAMIC_EXAM, questions: ISLAMIC_EXAM_QUESTIONS },
+    { exam: CHEMISTRY_EXAM, questions: CHEMISTRY_EXAM_QUESTIONS },
   ];
 
   const { db, hasServiceAccount } = getAdminFirestore();
@@ -1012,6 +1028,8 @@ export async function getExamGradingTrace(params: {
       fallbackNote = 'Fallback: تم أخذ المفتاح من حقل questions.correctAnswer لغياب answerKeys';
     } else if (resolved.sourceUsed === 'yusufOverride') {
       fallbackNote = 'Fallback: تم أخذ المفتاح من جدول سورة يوسف الاحتياطي';
+    } else if (resolved.sourceUsed === 'chemistryBuiltin') {
+      fallbackNote = 'تم التصحيح باستخدام مفاتيح امتحان الكيمياء المعتمدة (الإصدار المحدث)';
     } else if (resolved.sourceUsed === 'missing') {
       fallbackNote = 'مفتاح الإجابة مفقود أو غير صالح';
     }

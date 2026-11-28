@@ -39,13 +39,21 @@ import {
   CHEMISTRY_EXAM_QUESTIONS,
 } from '../data/chemistryQuantumExamData';
 import {
+  deletePendingSubmission,
   getActiveOfflineAttemptById,
   getActiveOfflineAttemptsForUser,
   getDownloadedPackagesForUser,
   getOfflinePackage,
   getPendingSubmissionById,
   getPendingSubmissionsForUser,
+  upsertPendingSubmission,
 } from './offlineDb';
+import {
+  extractAnswersMapFromAttempt,
+  isCorruptChemistryReviewList,
+  normalizeAttemptMetrics,
+  repairChemistryReviewsIfNeeded,
+} from './attemptMetrics';
 
 /**
  * Ensures initial ministerial exams and questions exist in Firestore for all branches.
@@ -163,7 +171,8 @@ export async function seedFirstExamIfMissing(): Promise<void> {
       !chemSnap.exists() ||
       chemData?.allowOffline !== true ||
       chemData?.questionCount !== 10 ||
-      chemData?.totalPoints !== 100;
+      chemData?.totalPoints !== 100 ||
+      Number(chemData?.version || 1) < Number(CHEMISTRY_EXAM.version || 2);
 
     if (needsChemSeeding) {
       console.log('Seeding offline-ready 10-question Chemistry Exam into Firestore...');
@@ -248,9 +257,23 @@ export async function getExamsList(
       attemptsSnap.forEach((d) => {
         const att = { ...(d.data() as ExamAttempt), id: d.id };
         if (att.status === 'submitted' || att.status === 'submitted_pending') {
-          const prev = userSubmittedAttempts[att.examId];
-          if (!prev || new Date(att.submittedAt || 0) > new Date(prev.submittedAt || 0)) {
-            userSubmittedAttempts[att.examId] = att;
+          let mergedAtt = att;
+          try {
+            const localCached = localStorage.getItem(`arixon_attempt_${att.id}`);
+            if (localCached) {
+              const parsed = JSON.parse(localCached);
+              if (parsed && parsed.userId === currentUserId) {
+                if (att.status === 'submitted_pending' && parsed.status === 'submitted') {
+                  mergedAtt = { ...att, ...parsed, status: 'submitted' };
+                } else if (!att.reviews?.length && Array.isArray(parsed.reviews) && parsed.reviews.length > 0) {
+                  mergedAtt = { ...att, reviews: parsed.reviews };
+                }
+              }
+            }
+          } catch {}
+          const prev = userSubmittedAttempts[mergedAtt.examId];
+          if (!prev || new Date(mergedAtt.submittedAt || 0) > new Date(prev.submittedAt || 0)) {
+            userSubmittedAttempts[mergedAtt.examId] = mergedAtt;
           }
         } else if (att.status === 'in_progress') {
           // If locally recorded as submitted, prefer completed status
@@ -258,8 +281,8 @@ export async function getExamsList(
             const localCached = localStorage.getItem(`arixon_attempt_${att.id}`);
             if (localCached) {
               const parsed = JSON.parse(localCached);
-              if ((parsed.status === 'submitted' || parsed.score !== undefined) && parsed.userId === currentUserId) {
-                userSubmittedAttempts[att.examId] = { ...att, ...parsed, status: 'submitted' };
+              if ((parsed.status === 'submitted' || (parsed.score !== undefined && parsed.score !== null)) && parsed.userId === currentUserId) {
+                userSubmittedAttempts[att.examId] = { ...att, ...parsed, status: parsed.status || 'submitted' };
                 return;
               }
             }
@@ -378,9 +401,10 @@ export async function getExamsList(
         }
 
         if (att) {
-          examObj.userAttemptStatus = 'completed';
+          const normalized = normalizeAttemptMetrics(att);
+          examObj.userAttemptStatus = att.status === 'submitted_pending' ? 'submitted_pending' : 'completed';
           examObj.userLastAttemptId = att.id;
-          examObj.userScore = att.score ?? 0;
+          examObj.userScore = normalized.score;
         } else if (userInProgressAttempts[examObj.id]) {
           const inProgressAtt = userInProgressAttempts[examObj.id];
           const isExpired = new Date(inProgressAtt.expectedEndAt).getTime() < Date.now();
@@ -459,9 +483,10 @@ export async function getExamsList(
         }
 
         if (att) {
-          examObj.userAttemptStatus = 'completed';
+          const normalized = normalizeAttemptMetrics(att);
+          examObj.userAttemptStatus = att.status === 'submitted_pending' ? 'submitted_pending' : 'completed';
           examObj.userLastAttemptId = att.id;
-          examObj.userScore = att.score ?? 0;
+          examObj.userScore = normalized.score;
         } else if (userInProgressAttempts[examObj.id]) {
           const inProgressAtt = userInProgressAttempts[examObj.id];
           const isExpired = new Date(inProgressAtt.expectedEndAt).getTime() < Date.now();
@@ -498,9 +523,10 @@ export async function getExamsList(
       for (const p of pendingOffline) {
         const ex = exams.find((e) => e.id === p.examId);
         if (ex && ex.userAttemptStatus !== 'completed') {
+          const normalized = normalizeAttemptMetrics(p.provisionalAttempt);
           ex.userAttemptStatus = 'submitted_pending';
           ex.userLastAttemptId = p.id;
-          ex.userScore = p.provisionalAttempt.score ?? undefined;
+          ex.userScore = normalized.score;
         }
       }
       for (const a of activeOffline) {
@@ -1091,6 +1117,60 @@ export async function getUserExamHistory(userId: string): Promise<ExamAttempt[]>
     pendingMap.set(p.id, p.provisionalAttempt);
   }
 
+  const enrichAttemptForDisplay = async (rawAtt: ExamAttempt): Promise<ExamAttempt> => {
+    let merged: ExamAttempt = { ...rawAtt };
+    try {
+      const localRaw = localStorage.getItem(`arixon_attempt_${rawAtt.id}`);
+      if (localRaw) {
+        const parsed = JSON.parse(localRaw) as ExamAttempt;
+        if (parsed && parsed.userId === userId) {
+          if (merged.status === 'submitted_pending' && parsed.status === 'submitted') {
+            merged = { ...merged, ...parsed, status: 'submitted' };
+          } else if ((!merged.reviews || merged.reviews.length === 0) && Array.isArray(parsed.reviews) && parsed.reviews.length > 0) {
+            merged = { ...merged, reviews: parsed.reviews };
+          }
+        }
+      }
+    } catch {}
+
+    const pendingCounterpart = pendingMap.get(merged.id);
+    if (pendingCounterpart) {
+      if (merged.status === 'submitted_pending' && (!merged.reviews || merged.reviews.length === 0) && pendingCounterpart.reviews?.length) {
+        merged = { ...merged, reviews: pendingCounterpart.reviews };
+      }
+    }
+
+    // If submitted/pending attempt lacks reviews yet has answers, reconstruct built-in reviews so history never shows 0%
+    if (!merged.reviews || merged.reviews.length === 0) {
+      const builtinBank = getBuiltInQuestionsForExam(merged.examId);
+      if (builtinBank.length > 0) {
+        const ans = extractAnswersMapFromAttempt(merged);
+        const subAns = Object.keys(ans).length === 0 ? await getSavedAnswersForAttempt(merged.id).catch(() => ({})) : {};
+        const finalAns = { ...subAns, ...ans };
+        if (Object.values(finalAns).some((v) => v !== null && v !== undefined)) {
+          merged.reviews = buildReviewsFromQuestionBank(merged.examId, builtinBank, finalAns);
+        }
+      }
+    } else if (isCorruptChemistryReviewList(merged.examId, merged.reviews)) {
+      merged.reviews = repairChemistryReviewsIfNeeded(merged.examId, merged.reviews, extractAnswersMapFromAttempt(merged));
+    }
+
+    const norm = normalizeAttemptMetrics(merged);
+    return {
+      ...merged,
+      score: norm.score,
+      correctAnswers: norm.correctCount,
+      correctCount: norm.correctCount,
+      wrongAnswers: norm.wrongCount,
+      wrongCount: norm.wrongCount,
+      unanswered: norm.unansweredCount,
+      unansweredCount: norm.unansweredCount,
+      durationSeconds: norm.durationSeconds,
+      durationUsed: norm.durationSeconds,
+      pointsEarned: merged.status === 'submitted_pending' ? 0 : norm.officialPointsEarned,
+    };
+  };
+
   try {
     const attemptsRef = collection(db, 'attempts');
     const q = query(
@@ -1099,22 +1179,24 @@ export async function getUserExamHistory(userId: string): Promise<ExamAttempt[]>
       where('status', 'in', ['submitted', 'submitted_pending'])
     );
     const snap = await getDocs(q);
-    const history: ExamAttempt[] = [];
+    const rawHistory: ExamAttempt[] = [];
     const seenIds = new Set<string>();
     snap.forEach((d) => {
       seenIds.add(d.id);
-      history.push({ ...(d.data() as ExamAttempt), id: d.id });
+      rawHistory.push({ ...(d.data() as ExamAttempt), id: d.id });
     });
     for (const [id, att] of pendingMap.entries()) {
       if (!seenIds.has(id)) {
-        history.push(att);
+        rawHistory.push(att);
       }
     }
-    history.sort((a, b) => new Date(b.submittedAt || b.startedAt).getTime() - new Date(a.submittedAt || a.startedAt).getTime());
-    return history;
+    const enriched = await Promise.all(rawHistory.map((att) => enrichAttemptForDisplay(att)));
+    enriched.sort((a, b) => new Date(b.submittedAt || b.startedAt).getTime() - new Date(a.submittedAt || a.startedAt).getTime());
+    return enriched;
   } catch (error) {
     console.error('Error fetching exam history:', error);
-    return Array.from(pendingMap.values());
+    const vals = await Promise.all(Array.from(pendingMap.values()).map((att) => enrichAttemptForDisplay(att)));
+    return vals;
   }
 }
 
@@ -1264,7 +1346,9 @@ export async function submitExamAttempt(
     try {
       const now = new Date().toISOString();
       const attemptDocRef = doc(db, 'attempts', attemptId);
-      
+      const targetExamId = attemptData.examId || inferExamIdFromAttemptId(attemptId);
+      const startedAtIso = attemptData.startedAt || now;
+
       // Safety Net: Save attempt status as submitted_pending with student answers directly to Firestore
       await updateDoc(attemptDocRef, {
         status: 'submitted_pending',
@@ -1272,33 +1356,129 @@ export async function submitExamAttempt(
         lastSavedAt: now,
         pendingReason: lastError?.message || 'Server grading deferred',
         answers: savedAnswers,
-      });
+      }).catch(() => {});
+
+      // Compute accurate provisional metrics & reviews locally when built-in keys or offline package exist
+      let provisionalReviews: QuestionReview[] = [];
+      const builtinBank = getBuiltInQuestionsForExam(targetExamId);
+      if (builtinBank.length > 0) {
+        provisionalReviews = buildReviewsFromQuestionBank(targetExamId, builtinBank, savedAnswers);
+      } else {
+        const offlinePkg = await getOfflinePackage(userId, targetExamId).catch(() => null);
+        if (offlinePkg && offlinePkg.questions.length > 0) {
+          provisionalReviews = offlinePkg.questions.map((q, idx) => {
+            const rawAns = savedAnswers[q.id] ?? null;
+            const studentAns = typeof rawAns === 'number' ? rawAns : null;
+            const isUnanswered = studentAns === null || studentAns === undefined;
+            const keyEntry = offlinePkg.answerKeys?.[q.id];
+            const correctAns = keyEntry ? Number(keyEntry.correctAnswer) : 0;
+            const isCorrect = !isUnanswered && studentAns === correctAns;
+            const pts = q.points || 10;
+            return {
+              questionId: q.id,
+              questionNumber: q.order || idx + 1,
+              questionText: q.questionText,
+              options: q.options,
+              studentAnswer: studentAns,
+              studentOptionId: studentAns !== null ? `opt_${studentAns}` : null,
+              studentAnswerText: studentAns !== null ? q.options[studentAns] || null : null,
+              correctAnswer: correctAns,
+              correctOptionId: `opt_${correctAns}`,
+              correctAnswerText: q.options[correctAns] || '',
+              isCorrect,
+              isUnanswered,
+              explanation: keyEntry?.explanation || '',
+              hint: keyEntry?.hint || q.hint || '',
+              points: pts,
+              pointsEarned: isCorrect ? pts : 0,
+              source: q.source || 'أريكسون',
+            };
+          });
+        }
+      }
+
+      const provisionalCorrect = provisionalReviews.filter((r) => r.isCorrect).length;
+      const provisionalUnanswered = provisionalReviews.filter((r) => r.isUnanswered).length;
+      const provisionalWrong = Math.max(0, provisionalReviews.length - provisionalCorrect - provisionalUnanswered);
+      const provisionalScore =
+        provisionalReviews.length > 0
+          ? Math.round((provisionalCorrect / provisionalReviews.length) * 100)
+          : null;
 
       const pendingAttempt: ExamAttempt = {
         id: attemptId,
         userId,
-        examId: attemptData.examId || '',
+        examId: targetExamId,
         examTitle: attemptData.examTitle || '',
         examSubject: attemptData.examSubject || '',
+        lesson: attemptData.lesson || '',
+        totalPoints: attemptData.totalPoints,
+        questionCount: attemptData.questionCount || provisionalReviews.length || Object.keys(savedAnswers).length,
+        examVersion: attemptData.examVersion || 1,
         status: 'submitted_pending',
+        isProvisional: true,
         pendingReason: lastError?.message || 'Server grading deferred',
         submittedAt: now,
-        expectedEndAt: now,
-        startedAt: now,
-        score: null,
+        expectedEndAt: attemptData.expectedEndAt || now,
+        startedAt: startedAtIso,
+        score: provisionalScore,
         pointsEarned: 0,
-        correctAnswers: 0,
-        wrongAnswers: 0,
-        unanswered: 0,
-        durationSeconds: 0,
+        correctAnswers: provisionalCorrect,
+        correctCount: provisionalCorrect,
+        wrongAnswers: provisionalWrong,
+        wrongCount: provisionalWrong,
+        unanswered: provisionalUnanswered,
+        unansweredCount: provisionalUnanswered,
+        durationSeconds: computedDurationUsed,
+        durationUsed: computedDurationUsed,
         lastSavedAt: now,
+        answers: savedAnswers,
+        ...(provisionalReviews.length > 0 ? { reviews: provisionalReviews } : {}),
       };
 
       try {
         localStorage.setItem(`arixon_attempt_${attemptId}`, JSON.stringify(pendingAttempt));
       } catch {}
 
-      console.log(`[ExamSubmission] Step C: Safety net succeeded. Attempt marked as submitted_pending.`);
+      // Persist in IndexedDB pendingSubmissions so "مزامنة الآن" & auto-sync ALWAYS retry it!
+      const answersMapOpt: Record<string, string> = {};
+      Object.entries(savedAnswers).forEach(([qId, idx]) => {
+        if (typeof idx === 'number' && idx >= 0) {
+          answersMapOpt[qId] = `opt_${idx}`;
+        }
+      });
+      await upsertPendingSubmission({
+        id: attemptId,
+        uid: userId,
+        examId: targetExamId,
+        examTitle: pendingAttempt.examTitle || '',
+        examVersion: Number(attemptData.examVersion || 1),
+        startedAt: startedAtIso,
+        endedAt: now,
+        durationSeconds: computedDurationUsed,
+        answersMap: answersMapOpt,
+        provisionalAttempt: pendingAttempt,
+        clientAttemptData: {
+          ...attemptData,
+          id: attemptId,
+          examId: targetExamId,
+          userId,
+          startedAt: startedAtIso,
+          expectedEndAt: attemptData.expectedEndAt,
+          examTitle: attemptData.examTitle,
+          totalPoints: attemptData.totalPoints,
+          questionCount: pendingAttempt.questionCount,
+          isRetake: attemptData.isRetake,
+          durationUsed: computedDurationUsed,
+          durationSeconds: computedDurationUsed,
+        },
+        createdAt: now,
+        retryCount: 0,
+        nextRetryAt: 0,
+        lastError: lastError?.message || 'تعذر الاتصال بالخادم',
+      }).catch(() => {});
+
+      console.log(`[ExamSubmission] Step C: Safety net succeeded. Attempt marked as submitted_pending and queued for sync.`);
       return pendingAttempt;
     } catch (safetyErr: any) {
       console.error(`[ExamSubmission] Step C: Safety net failed:`, safetyErr);
@@ -1407,82 +1587,158 @@ export async function submitExamAttempt(
     }
   } catch {}
 
+  // Remove any stale pending queue item once server confirms grading
+  await deletePendingSubmission(attemptId).catch(() => {});
+
   return { ...gradedAttempt, reviews } as ExamAttempt & { reviews: QuestionReview[] };
 }
 
+function inferExamIdFromAttemptId(attemptId: string): string {
+  if (attemptId.startsWith('att_')) {
+    const parts = attemptId.split('_');
+    if (parts.length >= 4) {
+      return parts.slice(2, -1).join('_');
+    }
+  }
+  return '';
+}
+
+function getBuiltInQuestionsForExam(examId: string): Question[] {
+  if (examId === ISLAMIC_EXAM_ID || examId === 'exam_islamic_tw2009_01') {
+    return ISLAMIC_EXAM_QUESTIONS;
+  }
+  if (examId === LITERARY_EXAM_ID || examId === 'exam_arabic_tw2009_01') {
+    return LITERARY_EXAM_QUESTIONS;
+  }
+  if (examId === FIRST_EXAM_ID || examId === 'exam_physics_tw2009_01') {
+    return FIRST_EXAM_QUESTIONS;
+  }
+  if (examId === CHEMISTRY_EXAM_ID) {
+    return CHEMISTRY_EXAM_QUESTIONS;
+  }
+  return [];
+}
+
+function buildReviewsFromQuestionBank(
+  examId: string,
+  questions: Question[],
+  answers: Record<string, any>
+): QuestionReview[] {
+  const builtinBank = getBuiltInQuestionsForExam(examId);
+  return questions.map((q, idx) => {
+    const rawAns = answers[q.id] !== undefined ? answers[q.id] : answers[q.id?.toLowerCase()] ?? null;
+    let studentAns: number | null = null;
+    if (typeof rawAns === 'number' && Number.isFinite(rawAns)) {
+      studentAns = rawAns;
+    } else if (typeof rawAns === 'string') {
+      const trimmed = rawAns.trim();
+      if (/^opt_\d+$/i.test(trimmed)) {
+        studentAns = parseInt(trimmed.replace(/^opt_/i, ''), 10);
+      } else if (/^\d+$/.test(trimmed)) {
+        studentAns = parseInt(trimmed, 10);
+      }
+    }
+
+    const isUnanswered = studentAns === null || studentAns === undefined;
+    const matchedBuiltin = builtinBank.find((bq) => bq.id === q.id || bq.order === q.order);
+
+    const correctAns =
+      matchedBuiltin?.correctAnswer !== undefined
+        ? Number(matchedBuiltin.correctAnswer)
+        : (q as any).correctAnswer !== undefined
+          ? Number((q as any).correctAnswer)
+          : 0;
+
+    const isCorrect = !isUnanswered && Number(studentAns) === Number(correctAns);
+    const pts = q.points || (examId === ISLAMIC_EXAM_ID ? 1 : examId === CHEMISTRY_EXAM_ID ? 10 : 5);
+    return {
+      questionId: q.id,
+      questionNumber: q.order || idx + 1,
+      questionText: q.questionText,
+      options: q.options,
+      studentAnswer: studentAns,
+      studentOptionId: studentAns !== null ? `opt_${studentAns}` : null,
+      studentAnswerText: studentAns !== null ? q.options[studentAns] || null : null,
+      correctAnswer: correctAns,
+      correctOptionId: `opt_${correctAns}`,
+      correctAnswerText: q.options[correctAns] || '',
+      isCorrect,
+      isUnanswered,
+      explanation: matchedBuiltin?.explanation || (q as any).explanation || '',
+      hint: q.hint || matchedBuiltin?.hint || '',
+      points: pts,
+      pointsEarned: isCorrect ? pts : 0,
+      source: q.source || 'أريكسون',
+    };
+  });
+}
+
 /**
- * Fetch reviews for an attempt with auto-repair if attempt suffered from fallback bug
+ * Fetch reviews for an attempt with auto-repair if attempt suffered from fallback bug or Chemistry 0-key bug
  */
 export async function getAttemptReviews(attemptId: string, userId: string): Promise<QuestionReview[]> {
   try {
-    const attemptDoc = await getDoc(doc(db, 'attempts', attemptId));
-    if (!attemptDoc.exists()) return [];
-    const attemptData = attemptDoc.data() as ExamAttempt;
+    let attemptData: ExamAttempt | null = null;
+    try {
+      const attemptDoc = await getDoc(doc(db, 'attempts', attemptId));
+      if (attemptDoc.exists()) {
+        attemptData = { ...(attemptDoc.data() as ExamAttempt), id: attemptDoc.id };
+      }
+    } catch {}
+
+    if (!attemptData) {
+      attemptData = await getAttemptById(attemptId, userId);
+    }
+    if (!attemptData) return [];
     if (attemptData.userId !== userId) {
       throw new Error('غير مصرح بالوصول لمراجعة هذا الامتحان.');
     }
 
     const savedReviews = (attemptData.reviews as QuestionReview[]) || [];
 
-    // Check if reviews suffered from the fallback bug:
-    const hasPhysicsMismatch = attemptData.examId !== FIRST_EXAM_ID && 
-      savedReviews.some(r => r.questionText?.includes('الزخم الخطي') || r.questionId === 'q1');
-    const hasLiteraryMismatch = attemptData.examId !== LITERARY_EXAM_ID &&
-      savedReviews.some(r => r.questionId?.startsWith('lit_') || r.questionText?.includes('كم الاستفهامية') || r.questionText?.includes('البحر الخفيف'));
-    const hasIslamicMismatch = attemptData.examId !== ISLAMIC_EXAM_ID &&
-      savedReviews.some(r => r.questionId?.startsWith('isl_') || r.questionText?.includes('القرآن الكريم والسنة'));
+    // Check if reviews suffered from any fallback or Chemistry 0-key bug:
+    const hasPhysicsMismatch =
+      attemptData.examId !== FIRST_EXAM_ID &&
+      savedReviews.some((r) => r.questionText?.includes('الزخم الخطي') || r.questionId === 'q1');
+    const hasLiteraryMismatch =
+      attemptData.examId !== LITERARY_EXAM_ID &&
+      savedReviews.some(
+        (r) =>
+          r.questionId?.startsWith('lit_') ||
+          r.questionText?.includes('كم الاستفهامية') ||
+          r.questionText?.includes('البحر الخفيف')
+      );
+    const hasIslamicMismatch =
+      attemptData.examId !== ISLAMIC_EXAM_ID &&
+      savedReviews.some((r) => r.questionId?.startsWith('isl_') || r.questionText?.includes('القرآن الكريم والسنة'));
+    const hasChemistryMismatch =
+      attemptData.examId !== CHEMISTRY_EXAM_ID &&
+      savedReviews.some((r) => r.questionId?.startsWith('chem_'));
+    const hasCorruptChemKeys = isCorruptChemistryReviewList(attemptData.examId, savedReviews);
 
-    if (savedReviews.length > 0 && !hasPhysicsMismatch && !hasLiteraryMismatch && !hasIslamicMismatch) {
+    if (
+      savedReviews.length > 0 &&
+      !hasPhysicsMismatch &&
+      !hasLiteraryMismatch &&
+      !hasIslamicMismatch &&
+      !hasChemistryMismatch &&
+      !hasCorruptChemKeys
+    ) {
       return savedReviews;
     }
 
-    // Reconstruct reviews using the actual exam questions
+    const subAnswers = await getSavedAnswersForAttempt(attemptId).catch(() => ({}));
+    const answers = { ...subAnswers, ...extractAnswersMapFromAttempt(attemptData, savedReviews) };
+
+    if (hasCorruptChemKeys && savedReviews.length > 0) {
+      return repairChemistryReviewsIfNeeded(attemptData.examId, savedReviews, answers);
+    }
+
+    // Reconstruct reviews using the actual exam questions + canonical built-in bank
     const questions = await getExamQuestions(attemptData.examId);
-    const answers = (attemptData as any).answers || (await getSavedAnswersForAttempt(attemptId));
-    if (questions.length > 0) {
-      const repairedReviews: QuestionReview[] = questions.map((q, idx) => {
-        const studentAns = answers[q.id] !== undefined ? answers[q.id] : null;
-        const isUnanswered = studentAns === null || studentAns === undefined;
-        
-        const islamicQ = attemptData.examId === ISLAMIC_EXAM_ID
-          ? ISLAMIC_EXAM_QUESTIONS.find(iq => iq.id === q.id || iq.order === q.order)
-          : undefined;
-
-        const literaryQ = attemptData.examId === LITERARY_EXAM_ID
-          ? LITERARY_EXAM_QUESTIONS.find(lq => lq.id === q.id || lq.order === q.order)
-          : undefined;
-
-        const physicsQ = attemptData.examId === FIRST_EXAM_ID
-          ? FIRST_EXAM_QUESTIONS.find(pq => pq.id === q.id || pq.order === q.order)
-          : undefined;
-
-        const correctAns = islamicQ?.correctAnswer !== undefined
-          ? islamicQ.correctAnswer
-          : (literaryQ?.correctAnswer !== undefined
-              ? literaryQ.correctAnswer
-              : (physicsQ?.correctAnswer !== undefined
-                  ? physicsQ.correctAnswer
-                  : ((q as any).correctAnswer !== undefined ? Number((q as any).correctAnswer) : 0)));
-
-        const isCorrect = !isUnanswered && Number(studentAns) === Number(correctAns);
-        const pts = q.points || (attemptData.examId === ISLAMIC_EXAM_ID ? 1 : 5);
-        return {
-          questionId: q.id,
-          questionNumber: q.order || (idx + 1),
-          questionText: q.questionText,
-          options: q.options,
-          studentAnswer: studentAns,
-          correctAnswer: correctAns,
-          isCorrect,
-          isUnanswered,
-          explanation: islamicQ?.explanation || literaryQ?.explanation || physicsQ?.explanation || (q as any).explanation || '',
-          hint: q.hint || islamicQ?.hint || literaryQ?.hint || physicsQ?.hint || '',
-          points: pts,
-          pointsEarned: isCorrect ? pts : 0,
-          source: q.source || 'أريكسون',
-        };
-      });
-      return repairedReviews;
+    const targetQuestions = questions.length > 0 ? questions : getBuiltInQuestionsForExam(attemptData.examId);
+    if (targetQuestions.length > 0) {
+      return buildReviewsFromQuestionBank(attemptData.examId, targetQuestions, answers);
     }
 
     return savedReviews;

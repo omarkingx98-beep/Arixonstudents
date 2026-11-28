@@ -1,6 +1,8 @@
-import React, { useState, useEffect } from 'react';
-import type { ExamAttempt } from '../types';
+import React, { useState, useEffect, useRef } from 'react';
+import type { ExamAttempt, QuestionReview } from '../types';
 import { fetchLeaderboard } from '../lib/firebase';
+import { getAttemptReviews } from '../lib/examService';
+import { normalizeAttemptMetrics } from '../lib/attemptMetrics';
 import { useOffline } from '../context/OfflineContext';
 import { 
   Trophy, 
@@ -13,7 +15,8 @@ import {
   FileText, 
   RefreshCw,
   WifiOff,
-  Sparkles
+  Sparkles,
+  AlertCircle
 } from 'lucide-react';
 
 interface ExamResultsViewProps {
@@ -21,6 +24,7 @@ interface ExamResultsViewProps {
   userId: string;
   onReviewAnswers: () => void;
   onBackToExams: () => void;
+  onAttemptUpdated?: (updatedAttempt: ExamAttempt) => void;
 }
 
 export const ExamResultsView: React.FC<ExamResultsViewProps> = ({
@@ -28,15 +32,94 @@ export const ExamResultsView: React.FC<ExamResultsViewProps> = ({
   userId,
   onReviewAnswers,
   onBackToExams,
+  onAttemptUpdated,
 }) => {
-  const { isOnline, isSyncing, syncNow } = useOffline();
-  const [userRank, setUserRank] = useState<number | null>(null);
-
-  const isProvisional = Boolean(
-    attempt.isProvisional ||
-    attempt.status === 'submitted_pending' ||
-    attempt.id.startsWith('offline_') && attempt.status !== 'submitted'
+  const { isOnline, isSyncing, syncAttemptNow } = useOffline();
+  const [resolvedAttempt, setResolvedAttempt] = useState<ExamAttempt>(attempt);
+  const [loadedReviews, setLoadedReviews] = useState<QuestionReview[]>(
+    Array.isArray(attempt.reviews) ? attempt.reviews : []
   );
+  const [userRank, setUserRank] = useState<number | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncSuccessMsg, setSyncSuccessMsg] = useState<string | null>(null);
+  const autoHealedAttemptIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    setResolvedAttempt(attempt);
+    setLoadedReviews(Array.isArray(attempt.reviews) ? attempt.reviews : []);
+    setSyncError(null);
+  }, [attempt]);
+
+  // Listen to global sync completion events for this attempt
+  useEffect(() => {
+    const handler = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail?.attempt && detail.attempt.id === resolvedAttempt.id) {
+        setResolvedAttempt(detail.attempt);
+        if (Array.isArray(detail.attempt.reviews)) {
+          setLoadedReviews(detail.attempt.reviews);
+        }
+        onAttemptUpdated?.(detail.attempt);
+      }
+    };
+    window.addEventListener('arixon:offline-sync-complete', handler);
+    return () => window.removeEventListener('arixon:offline-sync-complete', handler);
+  }, [resolvedAttempt.id, onAttemptUpdated]);
+
+  // Ensure reviews are loaded/repaired so Results and Review ALWAYS come from the same source of truth
+  useEffect(() => {
+    let isMounted = true;
+    const metricsPre = normalizeAttemptMetrics(resolvedAttempt, loadedReviews);
+    if (loadedReviews.length === 0 || metricsPre.needsSyncOrRepair) {
+      getAttemptReviews(resolvedAttempt.id, userId)
+        .then((revs) => {
+          if (isMounted && Array.isArray(revs) && revs.length > 0) {
+            setLoadedReviews(revs);
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      isMounted = false;
+    };
+  }, [resolvedAttempt.id, userId]);
+
+  const metrics = normalizeAttemptMetrics(resolvedAttempt, loadedReviews);
+  const isProvisional = metrics.isProvisional;
+  const showSyncAction = Boolean((isProvisional || metrics.needsSyncOrRepair) && isOnline);
+
+  const handleManualSync = async () => {
+    setSyncError(null);
+    setSyncSuccessMsg(null);
+    try {
+      const updated = await syncAttemptNow({
+        ...resolvedAttempt,
+        ...(loadedReviews.length > 0 ? { reviews: loadedReviews } : {}),
+      });
+      if (updated) {
+        setResolvedAttempt(updated);
+        if (Array.isArray(updated.reviews) && updated.reviews.length > 0) {
+          setLoadedReviews(updated.reviews);
+        }
+        onAttemptUpdated?.(updated);
+        const updatedMetrics = normalizeAttemptMetrics(updated, updated.reviews);
+        setSyncSuccessMsg(
+          `تمت المزامنة بنجاح: نتيجتك ${updatedMetrics.score}% (${updatedMetrics.correctCount} من ${updatedMetrics.totalQuestions})`
+        );
+      }
+    } catch (err: any) {
+      setSyncError(err?.message || 'تعذرت المزامنة مع الخادم. حاول مرة أخرى.');
+    }
+  };
+
+  // Auto-sync / self-heal broken or pending attempt once when online
+  useEffect(() => {
+    if (!isOnline || isSyncing) return;
+    if (!metrics.isProvisional && !metrics.needsSyncOrRepair) return;
+    if (autoHealedAttemptIdRef.current === resolvedAttempt.id) return;
+    autoHealedAttemptIdRef.current = resolvedAttempt.id;
+    void handleManualSync();
+  }, [isOnline, isSyncing, resolvedAttempt.id, metrics.isProvisional, metrics.needsSyncOrRepair]);
 
   // Fetch real rank from leaderboard only when online and confirmed
   useEffect(() => {
@@ -57,24 +140,15 @@ export const ExamResultsView: React.FC<ExamResultsViewProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [userId, isProvisional, isOnline]);
+  }, [userId, isProvisional, isOnline, metrics.score]);
 
-  const score = attempt.score ?? 0;
-  const correctCount = (attempt as any).correctCount ?? attempt.correctAnswers ?? 0;
-  const wrongCount = (attempt as any).wrongCount ?? attempt.wrongAnswers ?? 0;
-  const unansweredCount = (attempt as any).unansweredCount ?? attempt.unanswered ?? 0;
-  const pointsEarned = attempt.pointsEarned ?? 0;
-  const durationSeconds = (attempt as any).durationUsed ?? attempt.durationSeconds ?? 0;
-
-  const reviewsCount = attempt.reviews?.length || 0;
-  const totalCountFromAnswers = correctCount + wrongCount + unansweredCount;
-  const totalExamQuestions =
-    (attempt as any).questionCount ||
-    (reviewsCount > 0 ? reviewsCount : 0) ||
-    (totalCountFromAnswers > 0 ? totalCountFromAnswers : 0) ||
-    20;
-
-  const accuratePercentage = totalExamQuestions > 0 ? Math.round((correctCount / totalExamQuestions) * 100) : score;
+  const accuratePercentage = metrics.score;
+  const correctCount = metrics.correctCount;
+  const wrongCount = metrics.wrongCount;
+  const unansweredCount = metrics.unansweredCount;
+  const pointsEarned = metrics.officialPointsEarned;
+  const durationSeconds = metrics.durationSeconds;
+  const totalExamQuestions = metrics.totalQuestions;
 
   const formatTimeSpent = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
@@ -111,7 +185,7 @@ export const ExamResultsView: React.FC<ExamResultsViewProps> = ({
           نتيجة الامتحان
         </h1>
         <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-          {attempt.examTitle || 'امتحان أريكسون'}
+          {resolvedAttempt.examTitle || 'امتحان أريكسون'}
         </p>
       </div>
 
@@ -150,11 +224,9 @@ export const ExamResultsView: React.FC<ExamResultsViewProps> = ({
             <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
               {correctCount} من {totalExamQuestions} إجابة صحيحة
             </span>
-            {attempt.totalPoints && (
+            {metrics.totalMarks > 0 && (
               <span className="text-[10px] text-blue-600 dark:text-blue-400 font-bold mt-0.5">
-                {attempt.totalPoints === 20 
-                  ? `${correctCount} من 20 علامة` 
-                  : `${Math.round((accuratePercentage / 100) * attempt.totalPoints)} من ${attempt.totalPoints} علامة`}
+                {metrics.earnedMarks} من {metrics.totalMarks} علامة
               </span>
             )}
           </div>
@@ -208,7 +280,7 @@ export const ExamResultsView: React.FC<ExamResultsViewProps> = ({
             </div>
             {isProvisional ? (
               <div className="text-xs font-bold text-amber-700 dark:text-amber-300 pt-1">
-                النقاط قيد المزامنة
+                بانتظار التثبيت (+{metrics.pointsEarned})
               </div>
             ) : (
               <div className="text-lg font-bold text-amber-700 dark:text-amber-300">
@@ -224,16 +296,31 @@ export const ExamResultsView: React.FC<ExamResultsViewProps> = ({
           <span>الوقت المستغرق: {formatTimeSpent(durationSeconds)}</span>
         </div>
 
-        {isProvisional && isOnline && (
+        {syncSuccessMsg && (
+          <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center justify-center gap-1.5">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{syncSuccessMsg}</span>
+          </div>
+        )}
+
+        {syncError && (
+          <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center justify-center gap-1.5">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{syncError}</span>
+          </div>
+        )}
+
+        {showSyncAction && (
           <div className="pt-2">
             <button
+              id="results-sync-now-btn"
               type="button"
-              onClick={() => syncNow(true)}
+              onClick={handleManualSync}
               disabled={isSyncing}
               className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-              <span>مزامنة الآن</span>
+              <span>{isSyncing ? 'جارٍ المزامنة...' : 'مزامنة الآن'}</span>
             </button>
           </div>
         )}

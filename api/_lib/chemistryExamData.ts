@@ -16,13 +16,13 @@ export const CHEMISTRY_EXAM: Exam = {
   difficulty: 'medium',
   status: 'available',
   published: true,
-  version: 1,
+  version: 2,
   allowRetake: false,
   allowOffline: true,
   branch: 'علمي',
   grade: 'الثاني عشر',
   createdAt: '2025-10-01T08:00:00.000Z',
-  updatedAt: '2025-10-01T08:00:00.000Z',
+  updatedAt: '2026-11-28T00:00:00.000Z',
   createdBy: 'فريق أريكسون الأكاديمي - المنهاج الفلسطيني 2009',
 };
 

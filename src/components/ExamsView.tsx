@@ -20,6 +20,7 @@ import { ExamDetailsModal } from './ExamDetailsModal';
 import { ExamActiveView } from './ExamActiveView';
 import { ExamResultsView } from './ExamResultsView';
 import { ExamReviewView } from './ExamReviewView';
+import { normalizeAttemptMetrics } from '../lib/attemptMetrics';
 import type { Exam, SubjectId, ExamAttempt, Question } from '../types';
 import { 
   BookOpen, 
@@ -147,16 +148,19 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
     };
   }, [selectedSubject, profile?.uid, effectiveBranch, viewMode, isOnline, reloadDownloadedPackages]);
 
-  // Refresh list immediately when offline background sync finishes
+  // Refresh list and currentAttempt immediately when offline/manual sync finishes
   useEffect(() => {
-    const onSyncComplete = async () => {
-      if (viewMode !== 'list') return;
+    const onSyncComplete = async (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail?.attempt && currentAttempt && detail.attempt.id === currentAttempt.id) {
+        setCurrentAttempt(detail.attempt);
+      }
       const fetched = await getExamsList(selectedSubject, profile?.uid, effectiveBranch).catch(() => null);
       if (fetched) setExams(fetched);
     };
     window.addEventListener('arixon:offline-sync-complete', onSyncComplete);
     return () => window.removeEventListener('arixon:offline-sync-complete', onSyncComplete);
-  }, [viewMode, selectedSubject, profile?.uid, effectiveBranch]);
+  }, [currentAttempt, selectedSubject, profile?.uid, effectiveBranch]);
 
   // Sync initialAttempt prop changes
   useEffect(() => {
@@ -305,6 +309,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
     setCurrentAttempt(submittedAttempt);
 
     const isPendingSync = submittedAttempt.status === 'submitted_pending';
+    const normalizedMetrics = normalizeAttemptMetrics(submittedAttempt);
     const targetExamId = submittedAttempt.examId || (currentExam ? currentExam.id : '');
     if (targetExamId) {
       setExams((prev) =>
@@ -314,7 +319,10 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
               ...ex,
               userAttemptStatus: isPendingSync ? 'submitted_pending' : 'completed',
               status: isPendingSync ? ex.status : 'completed',
-              userScore: submittedAttempt.score ?? ex.userScore ?? 0,
+              userScore:
+                normalizedMetrics.score > 0 || !isPendingSync
+                  ? normalizedMetrics.score
+                  : (submittedAttempt.score ?? ex.userScore ?? 0),
               userLastAttemptId: submittedAttempt.id,
             };
           }
@@ -377,6 +385,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
         userId={profile.uid}
         onReviewAnswers={() => setViewMode('review')}
         onBackToExams={handleBackToList}
+        onAttemptUpdated={(updated) => setCurrentAttempt(updated)}
       />
     );
   }

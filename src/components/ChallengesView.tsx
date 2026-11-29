@@ -78,14 +78,14 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({ onNavigate }) =>
         getExamsList('all', profile.uid, branch),
         getUserExamHistory(profile.uid),
       ]);
-      setChallenges(chList);
-      setDuels(dList);
-      setLeagueCities(lCities);
-      setFriends(fList);
-      setExams(exList);
-      setAttempts(hist);
-      if (fList.length > 0 && !selectedFriendUid) setSelectedFriendUid(fList[0].uid);
-      if (exList.length > 0 && !selectedExamId) setSelectedExamId(exList[0].id);
+      setChallenges(Array.isArray(chList) ? chList : []);
+      setDuels(Array.isArray(dList) ? dList : []);
+      setLeagueCities(Array.isArray(lCities) ? lCities : []);
+      setFriends(Array.isArray(fList) ? fList : []);
+      setExams(Array.isArray(exList) ? exList : []);
+      setAttempts(Array.isArray(hist) ? hist : []);
+      if (Array.isArray(fList) && fList.length > 0 && !selectedFriendUid) setSelectedFriendUid(fList[0].uid);
+      if (Array.isArray(exList) && exList.length > 0 && !selectedExamId) setSelectedExamId(exList[0].id);
     } catch (err) {
       console.warn('[ChallengesView] load warning:', err);
     } finally {
@@ -191,7 +191,29 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({ onNavigate }) =>
     }
   };
 
-  const streakDays = Number(profile?.streakDays || 0);
+  const derivedStreakDays = useMemo(() => {
+    const profileStreak = Number(profile?.streakDays || 0);
+    if (profileStreak > 0) return profileStreak;
+    const dayKeys = Array.from(
+      new Set(
+        attempts
+          .filter((a) => a.status === 'submitted' || a.status === 'submitted_pending')
+          .map((a) => String(a.submittedAt || a.startedAt || '').slice(0, 10))
+          .filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k))
+      )
+    ).sort((a, b) => b.localeCompare(a));
+    if (dayKeys.length === 0) return 0;
+    let count = 1;
+    for (let i = 1; i < dayKeys.length; i++) {
+      const prevMs = new Date(dayKeys[i - 1]).getTime();
+      const curMs = new Date(dayKeys[i]).getTime();
+      if (Math.round((prevMs - curMs) / 86400000) === 1) count++;
+      else break;
+    }
+    return count;
+  }, [profile?.streakDays, attempts]);
+
+  const streakDays = derivedStreakDays;
   const unlockedCount = badges.filter((b) => b.unlocked).length;
 
   return (
@@ -450,7 +472,7 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({ onNavigate }) =>
                 </button>
               </div>
 
-              {leagueCities.length === 0 ? (
+              {(!Array.isArray(leagueCities) || leagueCities.length === 0) ? (
                 <div className="p-10 text-center text-xs text-slate-400">
                   لا توجد بيانات كافية لدوري المحافظات في هذا المسار بعد.
                 </div>

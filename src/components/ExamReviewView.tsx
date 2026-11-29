@@ -3,8 +3,11 @@ import type { ExamAttempt, QuestionReview } from '../types';
 import { getAttemptReviews } from '../lib/examService';
 import { getPendingSubmissionById } from '../lib/offlineDb';
 import {
+  isCorruptArabicPointsReviewList,
   isCorruptChemistryReviewList,
+  isCorruptPhysicsOrYusufReviewList,
   normalizeAttemptMetrics,
+  repairArabicMinisterialReviewsIfNeeded,
   repairChemistryReviewsIfNeeded,
   extractAnswersMapFromAttempt,
 } from '../lib/attemptMetrics';
@@ -34,11 +37,14 @@ export const ExamReviewView: React.FC<ExamReviewViewProps> = ({
   onBackToExams,
 }) => {
   const rawInitialReviews: QuestionReview[] = (attempt as any).reviews || [];
-  const initialReviews = repairChemistryReviewsIfNeeded(
+  const chemFixed = repairChemistryReviewsIfNeeded(
     attempt.examId,
     rawInitialReviews,
     extractAnswersMapFromAttempt(attempt, rawInitialReviews)
   );
+  const initialReviews = repairArabicMinisterialReviewsIfNeeded(attempt.examId, chemFixed);
+  const needsServerPhysicsOrYusuf = isCorruptPhysicsOrYusufReviewList(attempt.examId, initialReviews);
+
   // Detect if review contains ministerial fallback questions on a custom/different exam
   const hasMismatch = 
     (attempt.examId !== 'exam_physics_tw2009_01' && 
@@ -54,27 +60,31 @@ export const ExamReviewView: React.FC<ExamReviewViewProps> = ({
     (attempt.id.startsWith('offline_') && attempt.status !== 'submitted')
   );
 
-  const [reviews, setReviews] = useState<QuestionReview[]>(hasMismatch ? [] : initialReviews);
-  const [isLoading, setIsLoading] = useState<boolean>(hasMismatch || !initialReviews.length);
+  const [reviews, setReviews] = useState<QuestionReview[]>(hasMismatch || needsServerPhysicsOrYusuf ? [] : initialReviews);
+  const [isLoading, setIsLoading] = useState<boolean>(hasMismatch || needsServerPhysicsOrYusuf || !initialReviews.length);
   const [filterMode, setFilterMode] = useState<'all' | 'correct' | 'wrong' | 'unanswered'>('all');
 
   useEffect(() => {
     let isMounted = true;
     const needsChemRepair = isCorruptChemistryReviewList(attempt.examId, reviews);
-    if (hasMismatch || needsChemRepair || !reviews || reviews.length === 0) {
+    const needsArabicRepair = isCorruptArabicPointsReviewList(attempt.examId, reviews);
+    const needsPhysicsYusufRepair = isCorruptPhysicsOrYusufReviewList(attempt.examId, reviews);
+    if (hasMismatch || needsChemRepair || needsArabicRepair || needsPhysicsYusufRepair || !reviews || reviews.length === 0) {
       async function loadReviews() {
         setIsLoading(true);
         try {
           if (attempt.id.startsWith('offline_')) {
             const pending = await getPendingSubmissionById(userId, attempt.id);
             if (pending?.provisionalAttempt?.reviews && isMounted) {
-              setReviews(
+              const repairedPending = repairArabicMinisterialReviewsIfNeeded(
+                attempt.examId,
                 repairChemistryReviewsIfNeeded(
                   attempt.examId,
                   pending.provisionalAttempt.reviews,
                   pending.answersMap
                 )
               );
+              setReviews(repairedPending);
               return;
             }
           }

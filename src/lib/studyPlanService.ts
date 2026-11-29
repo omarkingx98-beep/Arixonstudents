@@ -109,9 +109,22 @@ export async function fetchStudyPlanItems(userId: string): Promise<StudyPlanItem
     const items: StudyPlanItem[] = [];
     snap.forEach((d) => items.push({ ...(d.data() as StudyPlanItem), id: d.id }));
     return items;
-  } catch (err) {
-    console.warn('[studyPlanService] fetch error:', err);
-    return [];
+  } catch (err: any) {
+    const code = String(err?.code || '').toLowerCase();
+    const msg = String(err?.message || '').toLowerCase();
+    if (code.includes('permission-denied') || msg.includes('insufficient permissions')) {
+      throw err;
+    }
+    try {
+      const snap = await getDocs(collection(db, 'users', userId, 'studyPlan'));
+      const items: StudyPlanItem[] = [];
+      snap.forEach((d) => items.push({ ...(d.data() as StudyPlanItem), id: d.id }));
+      items.sort((a, b) => String(a.targetDate || '').localeCompare(String(b.targetDate || '')));
+      return items;
+    } catch (fallbackErr) {
+      console.warn('[studyPlanService] fetch error:', fallbackErr);
+      throw fallbackErr;
+    }
   }
 }
 

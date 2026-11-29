@@ -91,6 +91,20 @@ export async function createOrCoalesceBroadcast(params: {
   return broadcastId;
 }
 
+function isLegacyOct20Broadcast(item: Partial<BroadcastNotification>): boolean {
+  const txt = `${item.title || ''} ${item.message || ''} ${item.examTitle || ''} ${item.createdAt || ''}`.toLowerCase();
+  return (
+    txt.includes('20 أكتوبر') ||
+    txt.includes('20 اكتوبر') ||
+    txt.includes('oct 20') ||
+    txt.includes('october 20') ||
+    txt.includes('2026-10-20') ||
+    txt.includes('2025-10-20') ||
+    txt.includes('إيقاف امتحان العربية الوزاري') ||
+    txt.includes('تم سحب امتحان')
+  );
+}
+
 /**
  * Subscribe to realtime broadcast notifications for students matching their academic track
  */
@@ -102,7 +116,7 @@ export function subscribeToStudentBroadcasts(
   const cleanUserBranch = userBranch || 'علمي';
 
   const notify = () => {
-    const list = Array.from(broadcastsMap.values());
+    const list = Array.from(broadcastsMap.values()).filter((item) => !isLegacyOct20Broadcast(item));
     list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
     callback(list);
   };
@@ -113,6 +127,7 @@ export function subscribeToStudentBroadcasts(
   const unsubB = onSnapshot(bQuery, (snap) => {
     snap.forEach((d) => {
       const item = { ...d.data(), id: d.id } as BroadcastNotification;
+      if (isLegacyOct20Broadcast(item)) return;
       const track = item.audience?.track;
       const isMatch = 
         !track ||
@@ -145,7 +160,9 @@ export function subscribeToStudentBroadcasts(
         audience: { track: 'all' },
         updatedAt: data.updatedAt || data.createdAt || new Date().toISOString(),
       };
-      broadcastsMap.set(d.id, item);
+      if (!isLegacyOct20Broadcast(item)) {
+        broadcastsMap.set(d.id, item);
+      }
     });
     notify();
   }, (err) => console.warn('[broadcastService] announcements listener:', err));

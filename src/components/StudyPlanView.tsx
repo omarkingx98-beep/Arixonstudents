@@ -48,20 +48,39 @@ export const StudyPlanView: React.FC = () => {
   const [newDate, setNewDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [newMinutes, setNewMinutes] = useState(40);
   const [isAddingItem, setIsAddingItem] = useState(false);
+  const [planError, setPlanError] = useState<string | null>(null);
+
+  const formatPlanError = (err: any, fallback: string) => {
+    const code = String(err?.code || '').toLowerCase();
+    const msg = String(err?.message || '').toLowerCase();
+    if (code.includes('permission-denied') || msg.includes('insufficient permissions')) {
+      return 'تعذر تنفيذ العملية بسبب صلاحيات قاعدة البيانات (Missing or insufficient permissions). يجب نشر ملف firestore.rules في لوحة Firebase.';
+    }
+    return err?.message || fallback;
+  };
 
   useEffect(() => {
     if (!profile?.uid) return;
     let mounted = true;
     setIsLoading(true);
+    setPlanError(null);
     Promise.all([
       getMistakeQuestionsAndAnalytics(profile.uid),
-      fetchStudyPlanItems(profile.uid),
+      fetchStudyPlanItems(profile.uid).catch((err) => {
+        if (mounted) {
+          setPlanError(formatPlanError(err, 'تعذر تحميل جلسات خطة الدراسة من قاعدة البيانات.'));
+        }
+        return [] as StudyPlanItem[];
+      }),
     ])
       .then(([mRes, pItems]) => {
         if (!mounted) return;
         setMistakes(mRes.mistakes);
         setAnalytics(mRes.subjectAnalytics);
         setPlanItems(pItems);
+      })
+      .catch((err) => {
+        if (mounted) setPlanError(formatPlanError(err, 'تعذر تحميل بيانات خطة الدراسة.'));
       })
       .finally(() => {
         if (mounted) setIsLoading(false);
@@ -94,12 +113,15 @@ export const StudyPlanView: React.FC = () => {
     if (!profile?.uid || isGenerating) return;
     try {
       setIsGenerating(true);
+      setPlanError(null);
       const created = await generateSmartWeeklyPlan(
         profile.uid,
         profile.branch || 'علمي',
         analytics
       );
       setPlanItems((prev) => [...created, ...prev]);
+    } catch (err: any) {
+      setPlanError(formatPlanError(err, 'تعذر توليد خطة الأسبوع حالياً.'));
     } finally {
       setIsGenerating(false);
     }
@@ -110,6 +132,7 @@ export const StudyPlanView: React.FC = () => {
     if (!profile?.uid || !newTitle.trim()) return;
     try {
       setIsAddingItem(true);
+      setPlanError(null);
       const item = await addStudyPlanItem(profile.uid, {
         subject: 'other' as SubjectId,
         subjectNameAr: newSubjectName,
@@ -120,6 +143,8 @@ export const StudyPlanView: React.FC = () => {
       });
       setPlanItems((prev) => [...prev, item]);
       setNewTitle('');
+    } catch (err: any) {
+      setPlanError(formatPlanError(err, 'تعذر إضافة جلسة المذاكرة حالياً.'));
     } finally {
       setIsAddingItem(false);
     }
@@ -129,13 +154,24 @@ export const StudyPlanView: React.FC = () => {
     if (!profile?.uid) return;
     const next = !item.completed;
     setPlanItems((prev) => prev.map((p) => (p.id === item.id ? { ...p, completed: next } : p)));
-    await toggleStudyPlanItem(profile.uid, item.id, next).catch(() => {});
+    try {
+      await toggleStudyPlanItem(profile.uid, item.id, next);
+    } catch (err: any) {
+      setPlanItems((prev) => prev.map((p) => (p.id === item.id ? { ...p, completed: !next } : p)));
+      setPlanError(formatPlanError(err, 'تعذر تحديث حالة الجلسة.'));
+    }
   };
 
   const handleDeletePlan = async (planId: string) => {
     if (!profile?.uid) return;
+    const previous = planItems;
     setPlanItems((prev) => prev.filter((p) => p.id !== planId));
-    await deleteStudyPlanItem(profile.uid, planId).catch(() => {});
+    try {
+      await deleteStudyPlanItem(profile.uid, planId);
+    } catch (err: any) {
+      setPlanItems(previous);
+      setPlanError(formatPlanError(err, 'تعذر حذف الجلسة.'));
+    }
   };
 
   return (
@@ -174,6 +210,25 @@ export const StudyPlanView: React.FC = () => {
           </button>
         ))}
       </div>
+
+      {planError && (
+        <div
+          id="study-plan-error-banner"
+          className="px-4 py-3 rounded-xl border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/40 text-xs font-bold text-red-700 dark:text-red-300 flex items-center justify-between gap-2"
+        >
+          <span className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{planError}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setPlanError(null)}
+            className="text-red-500 hover:text-red-700 cursor-pointer shrink-0"
+          >
+            إغلاق
+          </button>
+        </div>
+      )}
 
       {isLoading ? (
         <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-slate-400">

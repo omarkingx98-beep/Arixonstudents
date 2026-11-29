@@ -16,7 +16,8 @@ import {
   Megaphone,
   Radio,
   ArrowLeft,
-  WifiOff
+  WifiOff,
+  Award
 } from 'lucide-react';
 import { 
   markNotificationAsRead, 
@@ -153,14 +154,22 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
     };
   }, [isOpen, profile?.uid, activeTab, isOnline]);
 
-  const effectiveNotifications =
+  const isLegacyOct20Text = (text?: string) => {
+    const raw = String(text || '');
+    return raw.includes('20 أكتوبر') || raw.includes('إيقاف امتحان العربية الوزاري');
+  };
+
+  const effectiveNotifications = (
     !isOnline && notifications.length === 0 && cachedSnapshot?.notifications
       ? cachedSnapshot.notifications
-      : notifications;
-  const effectiveBroadcasts =
+      : notifications
+  ).filter((n) => !isLegacyOct20Text(n.title) && !isLegacyOct20Text(n.message));
+
+  const effectiveBroadcasts = (
     !isOnline && broadcasts.length === 0 && cachedSnapshot?.broadcasts
       ? cachedSnapshot.broadcasts
-      : broadcasts;
+      : broadcasts
+  ).filter((b) => !isLegacyOct20Text(b.title) && !isLegacyOct20Text(b.message));
 
   if (!isOpen) return null;
 
@@ -475,6 +484,7 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
 
                   {effectiveNotifications.map((notif) => {
                     const isFriendReq = notif.type === 'friend_request';
+                    const isExamResult = notif.type === 'exam_result';
                     const isProcessing = processingId === notif.id;
 
                     return (
@@ -484,7 +494,9 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
                         onClick={() => handleNotificationClick(notif)}
                         className={`p-3.5 rounded-2xl border transition-all cursor-pointer relative text-right ${
                           !notif.read
-                            ? 'bg-blue-50/60 dark:bg-blue-950/30 border-blue-200 dark:border-blue-900/60 shadow-xs'
+                            ? isExamResult
+                              ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900/60 shadow-xs'
+                              : 'bg-blue-50/60 dark:bg-blue-950/30 border-blue-200 dark:border-blue-900/60 shadow-xs'
                             : 'bg-white dark:bg-[#111625] border-slate-100 dark:border-slate-800'
                         }`}
                       >
@@ -497,8 +509,12 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
                                 className="w-10 h-10 rounded-xl object-cover shrink-0 border border-slate-200 dark:border-slate-700"
                               />
                             ) : (
-                              <div className="w-10 h-10 rounded-xl bg-blue-100 dark:bg-blue-900/40 text-blue-600 flex items-center justify-center shrink-0">
-                                {isFriendReq ? <UserPlus className="w-5 h-5" /> : <Bell className="w-5 h-5" />}
+                              <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                                isExamResult
+                                  ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-600 dark:text-emerald-400'
+                                  : 'bg-blue-100 dark:bg-blue-900/40 text-blue-600'
+                              }`}>
+                                {isFriendReq ? <UserPlus className="w-5 h-5" /> : isExamResult ? <Award className="w-5 h-5" /> : <Bell className="w-5 h-5" />}
                               </div>
                             )}
 

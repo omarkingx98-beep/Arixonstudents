@@ -72,6 +72,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
   const [selectedSubject, setSelectedSubject] = useState<SubjectId>('all');
   const [branchFilter, setBranchFilter] = useState<'my_branch' | 'all' | 'علمي' | 'أدبي'>('my_branch');
   const [searchText, setSearchText] = useState<string>('');
+  const [typeFilter, setTypeFilter] = useState<'all' | 'ministerial' | 'practice'>('all');
   const [difficultyFilter, setDifficultyFilter] = useState<'all' | 'easy' | 'medium' | 'hard'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'not_started' | 'in_progress' | 'completed' | 'downloaded'>('all');
   const [exams, setExams] = useState<Exam[]>([]);
@@ -483,9 +484,9 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
         </button>
       </div>
 
-      {/* Search & Advanced Filters Bar (#19) */}
+      {/* Search & Advanced Filters Bar (#19 + independent exam type filter) */}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
-        <div className="md:col-span-6 relative">
+        <div className="md:col-span-4 relative">
           <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
@@ -508,6 +509,20 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
         </div>
 
         <div className="md:col-span-3">
+          <select
+            id="exams-type-filter"
+            aria-label="نوع الامتحان"
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value as 'all' | 'ministerial' | 'practice')}
+            className="w-full px-3 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111625] text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          >
+            <option value="all">كل الأنواع</option>
+            <option value="ministerial">امتحان وزاري</option>
+            <option value="practice">اختبار تدريبي</option>
+          </select>
+        </div>
+
+        <div className="md:col-span-2">
           <select
             id="exams-difficulty-filter"
             value={difficultyFilter}
@@ -632,6 +647,16 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
 
           if (difficultyFilter !== 'all' && exam.difficulty !== difficultyFilter) {
             return false;
+          }
+
+          if (typeFilter !== 'all') {
+            const metaText = `${exam.title || ''} ${exam.lesson || ''} ${exam.description || ''}`;
+            const isExplicitPractice = metaText.includes('تدريبي') || metaText.includes('قصير');
+            const isMinisterial =
+              !isExplicitPractice &&
+              (metaText.includes('وزاري') || metaText.includes('الوزارة') || (exam.questionCount || 0) >= 20);
+            if (typeFilter === 'ministerial' && !isMinisterial) return false;
+            if (typeFilter === 'practice' && isMinisterial) return false;
           }
 
           const isComp = (exam.userAttemptStatus === 'completed' || exam.userAttemptStatus === 'submitted_pending') && Boolean(exam.userLastAttemptId);
@@ -927,6 +952,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                 onClick={() => {
                   setSelectedSubject('all');
                   setSearchText('');
+                  setTypeFilter('all');
                   setDifficultyFilter('all');
                   setStatusFilter('all');
                 }}

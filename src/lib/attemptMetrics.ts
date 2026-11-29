@@ -68,6 +68,10 @@ export function extractAnswersMapFromAttempt(
   return out;
 }
 
+export const ARABIC_MINISTERIAL_EXAM_ID = 'exam_arabic_tw2009_01';
+export const PHYSICS_MINISTERIAL_EXAM_ID = 'exam_physics_tw2009_01';
+export const SURAH_YUSUF_EXAM_ID = 'exam_1792050086667_12ri';
+
 export function isCorruptChemistryReviewList(
   examId: string | undefined,
   reviews: QuestionReview[] | null | undefined
@@ -83,6 +87,51 @@ export function isCorruptChemistryReviewList(
     }
   }
   return false;
+}
+
+export function isCorruptArabicPointsReviewList(
+  examId: string | undefined,
+  reviews: QuestionReview[] | null | undefined
+): boolean {
+  if (examId !== ARABIC_MINISTERIAL_EXAM_ID || !Array.isArray(reviews) || reviews.length === 0) {
+    return false;
+  }
+  const totalPts = reviews.reduce((sum, r) => sum + Number(r?.points || 0), 0);
+  if (totalPts !== 100 && reviews.length === 20) return true;
+  return reviews.some((r) => Number(r?.points) !== 5);
+}
+
+export function isCorruptPhysicsOrYusufReviewList(
+  examId: string | undefined,
+  reviews: QuestionReview[] | null | undefined
+): boolean {
+  if (!Array.isArray(reviews) || reviews.length === 0) return false;
+  if (examId === PHYSICS_MINISTERIAL_EXAM_ID) {
+    const allZero = reviews.length > 1 && reviews.every((r) => Number(r?.correctAnswer) === 0);
+    if (allZero) return true;
+    const q13 = reviews.find((r) => r.questionId === 'q13' || Number(r.questionNumber) === 13);
+    if (q13 && Number(q13.correctAnswer) !== 2) return true;
+    if (reviews.some((r) => Number(r?.correctAnswer) < 0 || r?.correctOptionId === 'opt_invalid')) return true;
+  }
+  if (examId === SURAH_YUSUF_EXAM_ID) {
+    const q1 = reviews.find((r) => r.questionId === 'q_exam_1792050086667_12ri_1' || Number(r.questionNumber) === 1);
+    if (q1 && Number(q1.correctAnswer) !== 1) return true;
+  }
+  return false;
+}
+
+export function repairArabicMinisterialReviewsIfNeeded(
+  examId: string | undefined,
+  reviews: QuestionReview[] | null | undefined
+): QuestionReview[] {
+  if (!Array.isArray(reviews) || reviews.length === 0) return [];
+  if (examId !== ARABIC_MINISTERIAL_EXAM_ID) return reviews;
+  if (!isCorruptArabicPointsReviewList(examId, reviews)) return reviews;
+  return reviews.map((r) => ({
+    ...r,
+    points: 5,
+    pointsEarned: r.isCorrect ? 5 : 0,
+  }));
 }
 
 export function repairChemistryReviewsIfNeeded(
@@ -157,8 +206,11 @@ export function normalizeAttemptMetrics(
         : [];
 
   const answersMap = extractAnswersMapFromAttempt(safeAttempt, rawReviews);
-  const reviews = repairChemistryReviewsIfNeeded(safeAttempt.examId, rawReviews, answersMap);
+  const chemRepaired = repairChemistryReviewsIfNeeded(safeAttempt.examId, rawReviews, answersMap);
+  const reviews = repairArabicMinisterialReviewsIfNeeded(safeAttempt.examId, chemRepaired);
   const chemistryWasRepaired = isCorruptChemistryReviewList(safeAttempt.examId, rawReviews);
+  const arabicWasRepaired = isCorruptArabicPointsReviewList(safeAttempt.examId, rawReviews);
+  const physicsOrYusufCorrupt = isCorruptPhysicsOrYusufReviewList(safeAttempt.examId, rawReviews);
 
   const isProvisional = Boolean(
     safeAttempt.isProvisional ||
@@ -191,9 +243,11 @@ export function normalizeAttemptMetrics(
     wrongCount = Math.max(0, reviews.length - correctCount - unansweredCount);
     totalQuestions = reviews.length;
     const defaultQPoints =
-      safeAttempt.totalPoints && totalQuestions > 0
-        ? Math.max(1, Math.round(safeAttempt.totalPoints / totalQuestions))
-        : 5;
+      safeAttempt.examId === ARABIC_MINISTERIAL_EXAM_ID
+        ? 5
+        : safeAttempt.totalPoints && totalQuestions > 0
+          ? Math.max(1, Math.round(safeAttempt.totalPoints / totalQuestions))
+          : 5;
     pointsFromReviews = reviews.reduce(
       (sum, r) => sum + (r.isCorrect ? Number(r.points || defaultQPoints) : 0),
       0
@@ -215,14 +269,17 @@ export function normalizeAttemptMetrics(
     score = Math.min(100, Math.round((correctCount / totalQuestions) * 100));
   }
 
-  const totalMarks =
-    Number(safeAttempt.totalPoints || 0) ||
-    (hasReviews
-      ? reviews.reduce((sum, r) => sum + Number(r.points || 5), 0)
-      : totalQuestions * 5);
+  const isArabicMinisterial = safeAttempt.examId === ARABIC_MINISTERIAL_EXAM_ID;
+  const totalMarks = isArabicMinisterial
+    ? 100
+    : Number(safeAttempt.totalPoints || 0) ||
+      (hasReviews
+        ? reviews.reduce((sum, r) => sum + Number(r.points || 5), 0)
+        : totalQuestions * 5);
 
-  const earnedMarks =
-    totalMarks === totalQuestions
+  const earnedMarks = isArabicMinisterial && hasReviews
+    ? correctCount * 5
+    : totalMarks === totalQuestions
       ? correctCount
       : hasReviews
         ? pointsFromReviews
@@ -231,11 +288,13 @@ export function normalizeAttemptMetrics(
   const storedPointsEarned = Number(safeAttempt.pointsEarned ?? 0) || 0;
   const officialPointsEarned = isProvisional
     ? 0
-    : storedPointsEarned > 0
-      ? storedPointsEarned
-      : safeAttempt.isRetake
-        ? 0
-        : earnedMarks;
+    : isArabicMinisterial && storedPointsEarned > 100 && hasReviews
+      ? correctCount * 5
+      : storedPointsEarned > 0
+        ? storedPointsEarned
+        : safeAttempt.isRetake
+          ? 0
+          : earnedMarks;
 
   const pointsEarned = isProvisional ? earnedMarks : officialPointsEarned;
 
@@ -253,6 +312,8 @@ export function normalizeAttemptMetrics(
   const needsSyncOrRepair = Boolean(
     isProvisional ||
       chemistryWasRepaired ||
+      arabicWasRepaired ||
+      physicsOrYusufCorrupt ||
       ((storedScoreNum === null || storedScoreNum === 0) && hasAnswersOrReviews && (correctCount > 0 || answerCount > 0)) ||
       (safeAttempt.status === 'submitted' && !hasReviews && answerCount > 0)
   );

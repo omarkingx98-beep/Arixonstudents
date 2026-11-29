@@ -1,4 +1,4 @@
-import { gradeAndSubmitExam } from '../_lib/examGrader.js';
+import { gradeAndSubmitExam, getOrRepairAttemptReview } from '../_lib/examGrader.js';
 import { verifyFirebaseBearerToken } from '../_lib/authVerify.js';
 import { handleOfflinePackageRequest } from '../_lib/offlinePackage.js';
 import { handleLeaderboardRequest, handleDuelAction } from '../_lib/leaderboardLeague.js';
@@ -10,7 +10,8 @@ export const config = {
 /**
  * Vercel Serverless Function: /api/exams/grade
  * Also serves /api/exams/offline-package (?action=offline-package),
- * leaderboard/league (?action=leaderboard), and 1v1 duels (?action=duel)
+ * leaderboard/league (?action=leaderboard), 1v1 duels (?action=duel),
+ * and authoritative review fetch/repair (?action=review)
  * to keep Vercel Hobby deployment within the 12-function limit.
  */
 export default async function handler(req: any, res: any) {
@@ -87,6 +88,23 @@ export default async function handler(req: any, res: any) {
       idToken: rawToken,
     });
     return res.status(duelRes.status).json(duelRes.body);
+  }
+
+  if (action === 'review') {
+    if (req.method !== 'GET' && req.method !== 'POST') {
+      return res.status(405).json({ ok: false, code: 'METHOD_NOT_ALLOWED', message: 'Method not allowed' });
+    }
+    if (!authUser || !authUser.uid) {
+      return res.status(401).json({ ok: false, code: 'AUTH_FAILED', message: 'يرجى تسجيل الدخول.' });
+    }
+    const attemptId = String(req.query?.attemptId || body?.attemptId || '');
+    const revRes = await getOrRepairAttemptReview({
+      attemptId,
+      userId: authUser.uid,
+      userEmail: authUser.email,
+      idToken: rawToken,
+    });
+    return res.status(revRes.status).json(revRes.body);
   }
 
   if (req.method !== 'POST') {

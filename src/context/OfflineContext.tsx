@@ -10,6 +10,7 @@ import {
 } from '../lib/offlineDb';
 import { getSavedAnswersForAttempt } from '../lib/examService';
 import { extractAnswersMapFromAttempt } from '../lib/attemptMetrics';
+import { ensureExamResultNotification } from '../lib/notificationService';
 import type { ExamAttempt, UserProfile } from '../types';
 
 const BACKOFF_MS = [5000, 15000, 45000, 120000, 300000];
@@ -35,7 +36,7 @@ interface OfflineContextType {
   clearSyncError: () => void;
   refreshPendingQueue: () => Promise<void>;
   syncNow: (forceAll?: boolean) => Promise<void>;
-  syncAttemptNow: (attempt: ExamAttempt) => Promise<ExamAttempt | null>;
+  syncAttemptNow: (attempt: ExamAttempt, options?: { silent?: boolean }) => Promise<ExamAttempt | null>;
 }
 
 const OfflineContext = createContext<OfflineContextType | undefined>(undefined);
@@ -70,11 +71,23 @@ async function syncClientSideFallbackIfNeeded(
       await runTransaction(db, async (transaction) => {
         const uSnap = await transaction.get(userDocRef);
         if (uSnap.exists()) {
-          const uData = uSnap.data() as UserProfile;
-          const completedList: string[] = Array.isArray((uData as any).completedExamIds)
-            ? (uData as any).completedExamIds
+          const uData = uSnap.data() as UserProfile & { lastStreakDate?: string; streakDays?: number; completedExamIds?: string[] };
+          const completedList: string[] = Array.isArray(uData.completedExamIds)
+            ? uData.completedExamIds
             : [];
           if (completedList.includes(gradedAttempt.examId)) return;
+
+          const todayStr = new Date().toISOString().slice(0, 10);
+          const yesterdayStr = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+          const prevStreakDate = typeof uData.lastStreakDate === 'string' ? uData.lastStreakDate : '';
+          const prevStreak = Number(uData.streakDays || 0);
+          const nextStreakDays =
+            prevStreakDate === todayStr
+              ? Math.max(1, prevStreak)
+              : prevStreakDate === yesterdayStr
+                ? prevStreak + 1
+                : 1;
+
           transaction.update(userDocRef, {
             totalPoints: (uData.totalPoints || 0) + gradedAttempt.pointsEarned,
             weeklyPoints: (uData.weeklyPoints || 0) + gradedAttempt.pointsEarned,
@@ -82,6 +95,9 @@ async function syncClientSideFallbackIfNeeded(
             examsCompleted: (uData.examsCompleted || 0) + 1,
             correctAnswers: (uData.correctAnswers || 0) + (gradedAttempt.correctCount || 0),
             wrongAnswers: (uData.wrongAnswers || 0) + (gradedAttempt.wrongCount || 0),
+            streakDays: nextStreakDays,
+            lastStreakDate: todayStr,
+            lastActiveAt: new Date().toISOString(),
             completedExamIds: [...completedList, gradedAttempt.examId],
             updatedAt: new Date().toISOString(),
           });
@@ -113,6 +129,17 @@ async function syncClientSideFallbackIfNeeded(
         },
         { merge: true }
       );
+
+      await ensureExamResultNotification({
+        attemptId,
+        userId: uid,
+        examId: gradedAttempt.examId,
+        examTitle: gradedAttempt.examTitle || 'الامتحان',
+        score: Number(gradedAttempt.score || 0),
+        correctCount: Number(gradedAttempt.correctCount || 0),
+        totalQuestions: Number(gradedAttempt.questionCount || serverResult.reviews?.length || 0),
+        pointsAwarded: Number(gradedAttempt.pointsEarned || 0),
+      });
     } catch (err) {
       console.warn('[OfflineSync] Client fallback points sync notice:', err);
     }
@@ -163,7 +190,7 @@ export const OfflineProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!lastSyncNotification) return;
     const timer = setTimeout(() => {
       setLastSyncNotification(null);
-    }, 6000);
+    }, 4000);
     return () => clearTimeout(timer);
   }, [lastSyncNotification]);
 
@@ -172,7 +199,7 @@ export const OfflineProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const syncAttemptNow = useCallback(
-    async (attempt: ExamAttempt): Promise<ExamAttempt | null> => {
+    async (attempt: ExamAttempt, options?: { silent?: boolean }): Promise<ExamAttempt | null> => {
       const uid = uidRef.current;
       if (!uid) throw new Error('يرجى تسجيل الدخول لإتمام المزامنة.');
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -294,7 +321,9 @@ export const OfflineProvider: React.FC<{ children: React.ReactNode }> = ({ child
           syncedAt: Date.now(),
           attempt: gradedAttempt,
         };
-        setLastSyncNotification(notif);
+        if (!options?.silent && json.code !== 'ALREADY_SUBMITTED' && attempt.status !== 'submitted') {
+          setLastSyncNotification(notif);
+        }
 
         await refreshPendingQueue();
         try {

@@ -84,8 +84,15 @@ export const CommunityForumView: React.FC = () => {
         setPosts(list);
         setIsLoading(false);
       },
-      () => {
+      (err) => {
         setIsLoading(false);
+        const msg = String(err?.message || '').toLowerCase();
+        if (msg.includes('permission') || msg.includes('insufficient')) {
+          setFeedback({
+            type: 'error',
+            message: 'تعذر تحميل منشورات المنتدى بسبب صلاحيات قاعدة البيانات (Missing or insufficient permissions). يجب نشر ملف firestore.rules في لوحة Firebase.',
+          });
+        }
       }
     );
     return () => unsub();
@@ -161,7 +168,14 @@ export const CommunityForumView: React.FC = () => {
       setIsCreateOpen(false);
       setFeedback({ type: 'success', message: 'تم نشر سؤالك في المنتدى بنجاح!' });
     } catch (err: any) {
-      setFeedback({ type: 'error', message: err?.message || 'تعذر نشر السؤال، تحقق من اتصالك بالإنترنت.' });
+      const rawMsg = String(err?.message || '');
+      const isPerm = rawMsg.toLowerCase().includes('permission') || rawMsg.toLowerCase().includes('insufficient');
+      setFeedback({
+        type: 'error',
+        message: isPerm
+          ? 'فشل النشر: صلاحيات Firestore غير مفعلة للمنتدى (Missing or insufficient permissions). يرجى نشر ملف firestore.rules.'
+          : rawMsg || 'تعذر نشر السؤال، تحقق من اتصالك بالإنترنت.',
+      });
     } finally {
       setIsCreating(false);
     }

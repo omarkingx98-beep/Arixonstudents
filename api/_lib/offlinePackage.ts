@@ -460,7 +460,10 @@ export async function handleOfflinePackageRequest(params: {
         description: examDocData.description || '',
         questionCount: questionsOut.length,
         durationMinutes: Number(examDocData.durationMinutes || 15),
-        totalPoints: Number(examDocData.totalPoints || questionsOut.reduce((s, q) => s + Number(q.points || 0), 0)),
+        totalPoints:
+          examId === LITERARY_EXAM_ID || examId === 'exam_arabic_tw2009_01'
+            ? 100
+            : Number(examDocData.totalPoints || questionsOut.reduce((s, q) => s + Number(q.points || 0), 0)),
         difficulty: examDocData.difficulty || 'medium',
         status: examDocData.status || 'available',
         published: true,

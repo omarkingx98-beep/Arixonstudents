@@ -578,6 +578,9 @@ function MainAppShell() {
               setSettingsInitialSubView('security');
               setIsSettingsOpen(true);
             }}
+            notifications={notifications}
+            broadcasts={broadcasts}
+            onOpenNotifications={handleOpenNotifications}
           />
         )}
         {currentTab === 'exams' && (

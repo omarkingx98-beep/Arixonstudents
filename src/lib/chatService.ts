@@ -255,9 +255,7 @@ export function subscribeToUserChats(
   const colRef = collection(db, 'chats');
   const q = query(
     colRef,
-    where('participants', 'array-contains', userId),
-    orderBy('updatedAt', 'desc'),
-    limit(50)
+    where('participants', 'array-contains', userId)
   );
 
   return onSnapshot(
@@ -267,7 +265,12 @@ export function subscribeToUserChats(
       snapshot.forEach((d) => {
         chats.push({ ...d.data(), id: d.id } as ChatConversation);
       });
-      callback(chats);
+      chats.sort((a, b) => {
+        const tA = new Date(a.updatedAt || a.lastMessageAt || 0).getTime() || 0;
+        const tB = new Date(b.updatedAt || b.lastMessageAt || 0).getTime() || 0;
+        return tB - tA;
+      });
+      callback(chats.slice(0, 50));
     },
     (err) => {
       console.warn('[chatService] subscribeToUserChats error:', err);

@@ -7,7 +7,7 @@ import {
   BookOpen,
   Percent,
   ArrowLeft,
-  Sparkles,
+  Bell,
   Calendar,
   Flame,
   Compass,
@@ -19,11 +19,14 @@ import {
   MessageSquare,
   Target,
   MapPin,
+  CheckCircle2,
+  Star,
 } from 'lucide-react';
 import { PromoCarousel } from './PromoCarousel';
 import {
   getExamsList,
   fetchLeaderboardWithFilters,
+  getUserExamHistory,
   type ServerLeaderboardResponse,
 } from '../lib/examService';
 import {
@@ -31,20 +34,85 @@ import {
   TAWJIHI_2009_EXAM_DATES,
   type SubjectWeaknessSummary,
 } from '../lib/studyPlanService';
-import type { Exam, NavigationTab } from '../types';
+import { getBranchSubjects } from '../data/curriculumSubjects';
+import type {
+  Exam,
+  ExamAttempt,
+  NavigationTab,
+  AppNotification,
+  BroadcastNotification,
+} from '../types';
 
 interface HomeDashboardProps {
   onNavigate: (tab: NavigationTab) => void;
   onOpenTutorial?: () => void;
   onOpenUserSearch?: () => void;
   onOpenSecuritySettings?: () => void;
+  notifications?: AppNotification[];
+  broadcasts?: BroadcastNotification[];
+  onOpenNotifications?: () => void;
 }
 
 const WEEKLY_GOAL_STORAGE_KEY = 'arixon_weekly_goal_pts';
 
+function isLegacyOct20String(value?: string): boolean {
+  const s = String(value || '');
+  return s.includes('20 أكتوبر') || s.includes('إيقاف امتحان العربية الوزاري');
+}
+
+function computeStreakDaysFromHistory(
+  storedStreak: number,
+  history: ExamAttempt[],
+  lastActiveAt?: string
+): number {
+  if (storedStreak > 0) return storedStreak;
+
+  const dayKeys = new Set<string>();
+  for (const att of history) {
+    const raw = att.submittedAt || att.lastSavedAt || att.startedAt;
+    if (!raw) continue;
+    const d = new Date(raw);
+    if (!Number.isNaN(d.getTime())) {
+      dayKeys.add(d.toISOString().slice(0, 10));
+    }
+  }
+  if (lastActiveAt) {
+    const d = new Date(lastActiveAt);
+    if (!Number.isNaN(d.getTime())) {
+      dayKeys.add(d.toISOString().slice(0, 10));
+    }
+  }
+  if (dayKeys.size === 0) return 0;
+
+  const sortedDays = Array.from(dayKeys).sort((a, b) => (a > b ? -1 : 1));
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const yesterdayStr = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+
+  if (sortedDays[0] !== todayStr && sortedDays[0] !== yesterdayStr) {
+    // Active previously, show at least 1 if history has activity
+    return history.length > 0 ? 1 : 0;
+  }
+
+  let count = 1;
+  let cursorMs = new Date(`${sortedDays[0]}T00:00:00Z`).getTime();
+  for (let i = 1; i < sortedDays.length; i++) {
+    const expectedPrev = new Date(cursorMs - 86400000).toISOString().slice(0, 10);
+    if (sortedDays[i] === expectedPrev) {
+      count += 1;
+      cursorMs -= 86400000;
+    } else {
+      break;
+    }
+  }
+  return count;
+}
+
 export const HomeDashboard: React.FC<HomeDashboardProps> = ({
   onNavigate,
   onOpenSecuritySettings,
+  notifications = [],
+  broadcasts = [],
+  onOpenNotifications,
 }) => {
   const { user, profile, hasPasswordProvider } = useAuth();
   const { language, t } = useLanguage();
@@ -69,7 +137,9 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
 
   // Live Data for Rich Dashboard
   const [exams, setExams] = useState<Exam[]>([]);
+  const [examHistory, setExamHistory] = useState<ExamAttempt[]>([]);
   const [weeklyBoard, setWeeklyBoard] = useState<ServerLeaderboardResponse | null>(null);
+  const [allBoard, setAllBoard] = useState<ServerLeaderboardResponse | null>(null);
   const [weaknesses, setWeaknesses] = useState<SubjectWeaknessSummary[]>([]);
   const [mistakesCount, setMistakesCount] = useState(0);
 
@@ -82,11 +152,15 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
     Promise.all([
       getExamsList('all', profile.uid, userBranch).catch(() => [] as Exam[]),
       fetchLeaderboardWithFilters('weekly', userBranch).catch(() => null),
+      fetchLeaderboardWithFilters('all', userBranch).catch(() => null),
+      getUserExamHistory(profile.uid).catch(() => [] as ExamAttempt[]),
       getMistakeQuestionsAndAnalytics(profile.uid).catch(() => ({ mistakes: [], subjectAnalytics: [] })),
-    ]).then(([exList, wb, mRes]) => {
+    ]).then(([exList, wb, ab, hist, mRes]) => {
       if (!mounted) return;
       setExams(exList);
       setWeeklyBoard(wb);
+      setAllBoard(ab);
+      setExamHistory(hist);
       setWeaknesses(mRes.subjectAnalytics);
       setMistakesCount(mRes.mistakes.length);
     });
@@ -98,10 +172,13 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
   // Real statistics strictly calculated from stored Firestore user data
   const totalPoints = profile?.totalPoints ?? 0;
   const weeklyPoints = profile?.weeklyPoints ?? 0;
-  const examsCompleted = profile?.examsCompleted ?? 0;
+  const examsCompleted = Math.max(profile?.examsCompleted ?? 0, examHistory.filter((h) => h.status === 'submitted' || h.status === 'submitted_pending').length);
   const correctAnswers = profile?.correctAnswers ?? 0;
   const wrongAnswers = profile?.wrongAnswers ?? 0;
-  const streakDays = profile?.streakDays ?? 0;
+  const streakDays = useMemo(
+    () => computeStreakDaysFromHistory(profile?.streakDays ?? 0, examHistory, profile?.lastActiveAt),
+    [profile?.streakDays, examHistory, profile?.lastActiveAt]
+  );
   const totalQuestionsAnswered = correctAnswers + wrongAnswers;
 
   const accuracyFormatted =
@@ -114,28 +191,127 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
     return weeklyBoard.entries.find((e) => e.uid === profile.uid) || null;
   }, [weeklyBoard, profile?.uid]);
 
-  const topThreeWeekly = useMemo(
-    () => (weeklyBoard?.entries || []).slice(0, 3),
-    [weeklyBoard]
-  );
+  const myAllRankEntry = useMemo(() => {
+    if (!allBoard?.entries || !profile?.uid) return null;
+    return allBoard.entries.find((e) => e.uid === profile.uid) || null;
+  }, [allBoard, profile?.uid]);
+
+  const myRankEntry = myWeeklyRankEntry || myAllRankEntry;
+
+  const activeBoardEntries = useMemo(() => {
+    if (weeklyBoard?.entries && weeklyBoard.entries.length > 0 && myWeeklyRankEntry) {
+      return weeklyBoard.entries;
+    }
+    if (allBoard?.entries && allBoard.entries.length > 0) {
+      return allBoard.entries;
+    }
+    return weeklyBoard?.entries || [];
+  }, [weeklyBoard, allBoard, myWeeklyRankEntry]);
 
   const nearbyCompetitors = useMemo(() => {
-    const entries = weeklyBoard?.entries || [];
-    if (!entries.length || !profile?.uid) return entries.slice(0, 3);
+    const entries = activeBoardEntries;
+    if (!entries.length) return [];
+    if (!profile?.uid) return entries.slice(0, 3);
     const idx = entries.findIndex((e) => e.uid === profile.uid);
     if (idx === -1) return entries.slice(0, 3);
     const start = Math.max(0, idx - 1);
     return entries.slice(start, start + 3);
-  }, [weeklyBoard, profile?.uid]);
+  }, [activeBoardEntries, profile?.uid]);
+
+  const completedExamIds = useMemo(() => {
+    const set = new Set<string>(
+      Array.isArray((profile as any)?.completedExamIds) ? (profile as any).completedExamIds : []
+    );
+    for (const h of examHistory) {
+      if (h.examId && (h.status === 'submitted' || h.status === 'submitted_pending')) {
+        set.add(h.examId);
+      }
+    }
+    for (const ex of exams) {
+      if (ex.userAttemptStatus === 'completed' || ex.userAttemptStatus === 'submitted_pending') {
+        set.add(ex.id);
+      }
+    }
+    return set;
+  }, [profile, examHistory, exams]);
 
   const nextExam = useMemo(() => {
     return (
-      exams.find((e) => e.userAttemptStatus === 'in_progress') ||
-      exams.find((e) => e.userAttemptStatus === 'not_started') ||
-      exams[0] ||
+      exams.find((e) => e.userAttemptStatus === 'in_progress' && !completedExamIds.has(e.id)) ||
+      exams.find((e) => e.userAttemptStatus === 'not_started' && !completedExamIds.has(e.id)) ||
       null
     );
-  }, [exams]);
+  }, [exams, completedExamIds]);
+
+  // Quick uncompleted exams ONLY (never allow retaking completed exams!)
+  const quickUncompletedExams = useMemo(() => {
+    return exams
+      .filter(
+        (ex) =>
+          ex.userAttemptStatus !== 'completed' &&
+          ex.userAttemptStatus !== 'submitted_pending' &&
+          !completedExamIds.has(ex.id)
+      )
+      .slice(0, 3);
+  }, [exams, completedExamIds]);
+
+  // Favorite / branch subjects summary
+  const favoriteSubjects = useMemo(() => {
+    const subjectItems = getBranchSubjects(userBranch).filter((s) => s.id !== 'all');
+
+    return subjectItems.slice(0, 4).map((subj) => {
+      const matchingExams = exams.filter((e) => e.subject === subj.id);
+      const completedCount = matchingExams.filter(
+        (e) =>
+          e.userAttemptStatus === 'completed' ||
+          e.userAttemptStatus === 'submitted_pending' ||
+          completedExamIds.has(e.id)
+      ).length;
+      const w = weaknesses.find(
+        (item) =>
+          item.subjectName === subj.id ||
+          item.subjectName === subj.label ||
+          subj.label.includes(item.subjectName) ||
+          item.subjectName.includes(subj.label)
+      );
+      return {
+        id: subj.id,
+        label: subj.label,
+        totalExams: matchingExams.length,
+        completedCount,
+        accuracy: w ? w.accuracy : null,
+      };
+    });
+  }, [userBranch, exams, weaknesses, completedExamIds]);
+
+  // Latest notifications + broadcasts snippet (excluding legacy Oct 20 notices)
+  const recentAlerts = useMemo(() => {
+    const merged: Array<{ id: string; title: string; message: string; createdAt: string; kind: 'broadcast' | 'direct'; unread?: boolean }> = [];
+    for (const b of broadcasts) {
+      if (isLegacyOct20String(b.title) || isLegacyOct20String(b.message)) continue;
+      merged.push({
+        id: `b_${b.id}`,
+        title: b.title,
+        message: b.message,
+        createdAt: b.createdAt,
+        kind: 'broadcast',
+      });
+    }
+    for (const n of notifications) {
+      if (isLegacyOct20String(n.title) || isLegacyOct20String(n.message)) continue;
+      merged.push({
+        id: `n_${n.id}`,
+        title: n.title,
+        message: n.message,
+        createdAt: n.createdAt,
+        kind: 'direct',
+        unread: !n.read,
+      });
+    }
+    return merged
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, 3);
+  }, [broadcasts, notifications]);
 
   const nextScheduleExam = useMemo(() => {
     const filtered = TAWJIHI_2009_EXAM_DATES.filter(
@@ -207,7 +383,10 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
               <span>{profile.city}</span>
             </span>
           )}
-          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-900/60 tabular-nums">
+          <span
+            id="home-streak-badge"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-900/60 tabular-nums"
+          >
             <Flame className="w-3.5 h-3.5" />
             <span>{streakDays} يوم</span>
           </span>
@@ -287,10 +466,16 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
             <Trophy className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
           <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">
-            {myWeeklyRankEntry ? `#${myWeeklyRankEntry.rank}` : totalPoints > 0 ? 'نشط' : '—'}
+            {myRankEntry ? `#${myRankEntry.rank}` : '—'}
           </div>
           <div className="text-[11px] text-slate-400 mt-1">
-            {totalPoints === 0 ? 'يتطلب إكمال اختبار' : 'ترتيبك هذا الأسبوع'}
+            {myWeeklyRankEntry
+              ? 'ترتيبك هذا الأسبوع'
+              : myAllRankEntry
+              ? 'ترتيبك في الصدارة العامة'
+              : totalPoints === 0
+              ? 'يتطلب إكمال اختبار'
+              : 'اضغط لعرض الترتيب'}
           </div>
         </div>
 
@@ -378,7 +563,7 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
         </div>
       </div>
 
-      {/* Middle Analytical Row: Weekly Goal + Weekly Top 3 Podium */}
+      {/* Middle Analytical Row: Weekly Goal + Nearby Competitors */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Weekly Goal & Tawjihi Schedule Preview */}
         <div className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111625] space-y-4">
@@ -462,12 +647,15 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
           </div>
         </div>
 
-        {/* Weekly Top 3 + Nearby Competitors */}
-        <div className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111625] space-y-3.5">
+        {/* Section 1: منافسون قريبون */}
+        <div
+          id="home-nearby-competitors"
+          className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111625] space-y-3.5"
+        >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
               <Trophy className="w-4 h-4 text-amber-500" />
-              <span>متصدرو الأسبوع ({userBranch === 'all' ? 'الكل' : userBranch})</span>
+              <span>منافسون قريبون ({userBranch === 'all' ? 'الكل' : userBranch})</span>
             </div>
             <button
               type="button"
@@ -478,14 +666,15 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
             </button>
           </div>
 
-          {topThreeWeekly.length === 0 ? (
+          {nearbyCompetitors.length === 0 ? (
             <div className="py-8 text-center text-xs text-slate-400">
-              ابدأ بحل أول امتحان لتظهر نتائج المنافسة الأسبوعية هنا.
+              ابدأ بحل أول امتحان لتظهر نتائج المنافسة وترتيبك هنا.
             </div>
           ) : (
             <div className="space-y-2">
-              {(nearbyCompetitors.length > 0 ? nearbyCompetitors : topThreeWeekly).map((entry) => {
+              {nearbyCompetitors.map((entry) => {
                 const isMe = entry.uid === profile?.uid;
+                const diffFromMe = myRankEntry ? entry.points - myRankEntry.points : 0;
                 return (
                   <div
                     key={entry.uid}
@@ -499,9 +688,16 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
                       <span className="w-6 h-6 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-center font-bold text-[11px] tabular-nums shrink-0">
                         #{entry.rank}
                       </span>
-                      <span className="font-bold text-slate-900 dark:text-white truncate">
-                        {entry.displayName} {isMe ? '(أنت)' : ''}
-                      </span>
+                      <div className="min-w-0">
+                        <span className="font-bold text-slate-900 dark:text-white truncate block">
+                          {entry.displayName} {isMe ? '(أنت)' : ''}
+                        </span>
+                        {!isMe && myRankEntry && diffFromMe !== 0 && (
+                          <span className="text-[10px] text-slate-400 tabular-nums">
+                            {diffFromMe > 0 ? `يسبقك بـ ${diffFromMe} نقطة` : `تسبقه بـ ${Math.abs(diffFromMe)} نقطة`}
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <span className="font-bold text-blue-600 dark:text-blue-400 tabular-nums shrink-0">
                       {entry.points.toLocaleString()} نقطة
@@ -530,6 +726,175 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
               <span>دوري المحافظات والتحديات</span>
             </button>
           </div>
+        </div>
+      </div>
+
+      {/* Sections 2, 3, 4: مواد مفضلة + امتحانات سريعة + قسم الإشعارات */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        {/* Section 2: مواد مفضلة */}
+        <div
+          id="home-favorite-subjects"
+          className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111625] space-y-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
+              <Star className="w-4 h-4 text-amber-500" />
+              <span>مواد مفضلة</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('exams')}
+              className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+            >
+              كل المواد
+            </button>
+          </div>
+
+          <div className="space-y-2">
+            {favoriteSubjects.map((subj) => (
+              <button
+                key={subj.id}
+                type="button"
+                onClick={() => onNavigate('exams')}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50/80 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-800 hover:border-blue-400 flex items-center justify-between gap-2 text-right transition-colors cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                    {subj.label}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                    {subj.totalExams > 0
+                      ? `منجز ${subj.completedCount} من ${subj.totalExams}`
+                      : 'امتحانات قادمة'}
+                  </div>
+                </div>
+                {subj.accuracy !== null ? (
+                  <span className="px-2 py-0.5 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-300 text-[11px] font-bold tabular-nums shrink-0">
+                    {subj.accuracy}%
+                  </span>
+                ) : (
+                  <ArrowLeft className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Section 3: امتحانات سريعة (Uncompleted only — No Retakes) */}
+        <div
+          id="home-quick-exams"
+          className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111625] space-y-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
+              <Play className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              <span>امتحانات سريعة</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('exams')}
+              className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+            >
+              الكل
+            </button>
+          </div>
+
+          {quickUncompletedExams.length === 0 ? (
+            <div className="py-6 text-center space-y-2">
+              <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto" />
+              <p className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                أنجزت جميع الامتحانات المتاحة حالياً!
+              </p>
+              <button
+                type="button"
+                onClick={() => onNavigate('exams')}
+                className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                استعراض السجل والنتائج
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {quickUncompletedExams.map((ex) => (
+                <button
+                  key={ex.id}
+                  type="button"
+                  onClick={() => onNavigate('exams')}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50/80 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-800 hover:border-blue-400 flex items-center justify-between gap-2 text-right transition-colors cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                      {ex.title}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      {ex.subjectNameAr} · {ex.questionCount} سؤال · {ex.durationMinutes} د
+                    </div>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-blue-600 text-white text-[11px] font-bold shrink-0">
+                    {ex.userAttemptStatus === 'in_progress' ? 'استكمال' : 'ابدأ'}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Section 4: قسم الإشعارات */}
+        <div
+          id="home-notifications-section"
+          className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111625] space-y-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
+              <Bell className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              <span>آخر الإشعارات والتعميمات</span>
+            </div>
+            {onOpenNotifications && (
+              <button
+                type="button"
+                onClick={onOpenNotifications}
+                className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                فتح الكل
+              </button>
+            )}
+          </div>
+
+          {recentAlerts.length === 0 ? (
+            <div className="py-8 text-center text-xs text-slate-400">
+              لا توجد تنبيهات جديدة حالياً.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {recentAlerts.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onOpenNotifications?.()}
+                  className={`w-full px-3.5 py-2.5 rounded-xl border text-right transition-colors cursor-pointer ${
+                    item.unread
+                      ? 'bg-blue-50/70 dark:bg-blue-950/30 border-blue-200 dark:border-blue-800'
+                      : 'bg-slate-50/80 dark:bg-slate-800/50 border-slate-200/70 dark:border-slate-800 hover:border-blue-400'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                      {item.title}
+                    </span>
+                    <span className="text-[10px] text-slate-400 shrink-0 tabular-nums">
+                      {new Date(item.createdAt).toLocaleDateString('ar-EG', {
+                        day: 'numeric',
+                        month: 'short',
+                      })}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                    {item.message}
+                  </p>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import type { ExamAttempt, QuestionReview } from '../types';
 import { fetchLeaderboard } from '../lib/firebase';
-import { getAttemptReviews } from '../lib/examService';
+import { getAttemptById, getAttemptReviews } from '../lib/examService';
 import { normalizeAttemptMetrics } from '../lib/attemptMetrics';
 import { useOffline } from '../context/OfflineContext';
 import { 
@@ -40,6 +40,7 @@ export const ExamResultsView: React.FC<ExamResultsViewProps> = ({
     Array.isArray(attempt.reviews) ? attempt.reviews : []
   );
   const [userRank, setUserRank] = useState<number | null>(null);
+  const [isLoadingReviews, setIsLoadingReviews] = useState<boolean>(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [syncSuccessMsg, setSyncSuccessMsg] = useState<string | null>(null);
   const autoHealedAttemptIdRef = useRef<string | null>(null);
@@ -70,55 +71,77 @@ export const ExamResultsView: React.FC<ExamResultsViewProps> = ({
   useEffect(() => {
     let isMounted = true;
     const metricsPre = normalizeAttemptMetrics(resolvedAttempt, loadedReviews);
-    if (loadedReviews.length === 0 || metricsPre.needsSyncOrRepair) {
-      getAttemptReviews(resolvedAttempt.id, userId)
-        .then((revs) => {
-          if (isMounted && Array.isArray(revs) && revs.length > 0) {
+    if (loadedReviews.length === 0 || metricsPre.needsSyncOrRepair || (metricsPre.score === 0 && isOnline)) {
+      setIsLoadingReviews(true);
+      Promise.all([
+        getAttemptReviews(resolvedAttempt.id, userId),
+        metricsPre.score === 0 ? getAttemptById(resolvedAttempt.id, userId) : Promise.resolve(null),
+      ])
+        .then(([revs, freshAttempt]) => {
+          if (!isMounted) return;
+          if (freshAttempt) {
+            const nextReviews = Array.isArray(revs) && revs.length > 0 ? revs : (freshAttempt.reviews || []);
+            const merged = { ...resolvedAttempt, ...freshAttempt, reviews: nextReviews };
+            setResolvedAttempt(merged);
+            if (nextReviews.length > 0) setLoadedReviews(nextReviews);
+            onAttemptUpdated?.(merged);
+          } else if (Array.isArray(revs) && revs.length > 0) {
             setLoadedReviews(revs);
+            onAttemptUpdated?.({ ...resolvedAttempt, reviews: revs });
           }
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          if (isMounted) setIsLoadingReviews(false);
+        });
     }
     return () => {
       isMounted = false;
     };
-  }, [resolvedAttempt.id, userId]);
+  }, [resolvedAttempt.id, userId, isOnline]);
 
   const metrics = normalizeAttemptMetrics(resolvedAttempt, loadedReviews);
   const isProvisional = metrics.isProvisional;
   const showSyncAction = Boolean((isProvisional || metrics.needsSyncOrRepair) && isOnline);
 
-  const handleManualSync = async () => {
+  const handleManualSync = async (silent = false) => {
     setSyncError(null);
-    setSyncSuccessMsg(null);
+    if (!silent) setSyncSuccessMsg(null);
     try {
-      const updated = await syncAttemptNow({
-        ...resolvedAttempt,
-        ...(loadedReviews.length > 0 ? { reviews: loadedReviews } : {}),
-      });
+      const updated = await syncAttemptNow(
+        {
+          ...resolvedAttempt,
+          ...(loadedReviews.length > 0 ? { reviews: loadedReviews } : {}),
+        },
+        { silent }
+      );
       if (updated) {
         setResolvedAttempt(updated);
         if (Array.isArray(updated.reviews) && updated.reviews.length > 0) {
           setLoadedReviews(updated.reviews);
         }
         onAttemptUpdated?.(updated);
-        const updatedMetrics = normalizeAttemptMetrics(updated, updated.reviews);
-        setSyncSuccessMsg(
-          `تمت المزامنة بنجاح: نتيجتك ${updatedMetrics.score}% (${updatedMetrics.correctCount} من ${updatedMetrics.totalQuestions})`
-        );
+        if (!silent) {
+          const updatedMetrics = normalizeAttemptMetrics(updated, updated.reviews);
+          setSyncSuccessMsg(
+            `تمت المزامنة بنجاح: نتيجتك ${updatedMetrics.score}% (${updatedMetrics.correctCount} من ${updatedMetrics.totalQuestions})`
+          );
+        }
       }
     } catch (err: any) {
-      setSyncError(err?.message || 'تعذرت المزامنة مع الخادم. حاول مرة أخرى.');
+      if (!silent) {
+        setSyncError(err?.message || 'تعذرت المزامنة مع الخادم. حاول مرة أخرى.');
+      }
     }
   };
 
-  // Auto-sync / self-heal broken or pending attempt once when online
+  // Auto-sync / self-heal broken or pending attempt silently once when online
   useEffect(() => {
     if (!isOnline || isSyncing) return;
     if (!metrics.isProvisional && !metrics.needsSyncOrRepair) return;
     if (autoHealedAttemptIdRef.current === resolvedAttempt.id) return;
     autoHealedAttemptIdRef.current = resolvedAttempt.id;
-    void handleManualSync();
+    void handleManualSync(true);
   }, [isOnline, isSyncing, resolvedAttempt.id, metrics.isProvisional, metrics.needsSyncOrRepair]);
 
   // Fetch real rank from leaderboard only when online and confirmed
@@ -194,7 +217,7 @@ export const ExamResultsView: React.FC<ExamResultsViewProps> = ({
         id="exam-result-score-card"
         className="p-6 sm:p-8 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm text-center space-y-5"
       >
-        {isSyncing && isProvisional && accuratePercentage === 0 && correctCount === 0 ? (
+        {(isLoadingReviews || (isSyncing && isProvisional)) && accuratePercentage === 0 && correctCount === 0 ? (
           <div className="py-10 space-y-3">
             <RefreshCw className="w-10 h-10 animate-spin text-blue-600 mx-auto" />
             <p className="text-sm font-bold text-slate-800 dark:text-slate-200">
@@ -329,7 +352,7 @@ export const ExamResultsView: React.FC<ExamResultsViewProps> = ({
             <button
               id="results-sync-now-btn"
               type="button"
-              onClick={handleManualSync}
+              onClick={() => void handleManualSync(false)}
               disabled={isSyncing}
               className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
             >

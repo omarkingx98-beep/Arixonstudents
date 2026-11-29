@@ -1,5 +1,5 @@
 import { getAdminFirestore } from './examGrader.js';
-import { getRestCollection, getRestDoc, patchRestDoc } from './firestoreRest.js';
+import { getRestCollection, getRestDoc, patchRestDoc, queryRestByField } from './firestoreRest.js';
 import type { VerifiedAuthUser } from './authVerify.js';
 
 function normalizeCity(raw?: string | null): string {
@@ -38,7 +38,8 @@ export async function handleLeaderboardRequest(params: {
     | 'all'
     | 'weekly'
     | 'monthly';
-  const branchFilter = params.branch && params.branch !== 'all' ? params.branch : 'all';
+  const normalizedBranchParam = normalizeBranch(params.branch);
+  const branchFilter = normalizedBranchParam !== 'other' ? normalizedBranchParam : 'all';
 
   if (!params.authUser?.uid) {
     return { status: 401, body: { ok: false, message: 'يرجى تسجيل الدخول.' } };
@@ -48,6 +49,7 @@ export async function handleLeaderboardRequest(params: {
 
   let userDocs: Array<{ id: string; data: Record<string, any> }> = [];
   let attemptDocs: Array<{ id: string; data: Record<string, any> }> = [];
+  let attemptsQueryAuthoritative = false;
 
   if (hasServiceAccount && db) {
     try {
@@ -55,11 +57,12 @@ export async function handleLeaderboardRequest(params: {
         db.collection('users').limit(400).get(),
         period === 'all'
           ? Promise.resolve(null)
-          : db.collection('attempts').where('status', '==', 'submitted').limit(800).get().catch(() => null),
+          : db.collection('attempts').where('status', '==', 'submitted').limit(1000).get().catch(() => null),
       ]);
       userDocs = uSnap.docs.map((d) => ({ id: d.id, data: d.data() }));
       if (aSnap) {
         attemptDocs = aSnap.docs.map((d) => ({ id: d.id, data: d.data() }));
+        attemptsQueryAuthoritative = aSnap.size < 1000;
       }
     } catch (err: any) {
       console.warn('[LeaderboardLeague] SA fetch failed:', err?.message);
@@ -68,9 +71,17 @@ export async function handleLeaderboardRequest(params: {
 
   if (userDocs.length === 0 && params.idToken) {
     userDocs = await getRestCollection('users', params.idToken).catch(() => []);
-    if (period !== 'all') {
-      // Only fetch user's own or readable attempts via REST if SA absent; fallback gracefully to user fields
-      attemptDocs = await getRestCollection('attempts', params.idToken).catch(() => []);
+    if (userDocs.length === 0) {
+      userDocs = await getRestCollection('publicProfiles', params.idToken).catch(() => []);
+    }
+  }
+
+  if (period !== 'all' && attemptDocs.length === 0 && params.idToken) {
+    attemptDocs = await getRestCollection('attempts', params.idToken).catch(() => []);
+    if (attemptDocs.length === 0) {
+      attemptDocs = await queryRestByField('attempts', 'userId', params.authUser.uid, params.idToken, 100).catch(
+        () => []
+      );
     }
   }
 
@@ -108,12 +119,12 @@ export async function handleLeaderboardRequest(params: {
 
   for (const row of userDocs) {
     const u = row.data;
-    const uid = row.id;
-    if (seenUids.has(uid) || isStaffOrHidden(u)) continue;
+    const uid = row.id || String(u.uid || '');
+    if (!uid || seenUids.has(uid) || isStaffOrHidden(u)) continue;
     seenUids.add(uid);
 
     const uBranch = normalizeBranch(u.branch);
-    const totalPts = Number(u.totalPoints || 0);
+    const totalPts = Number(u.totalPoints ?? u.points ?? 0);
     const city = normalizeCity(u.city);
 
     // Build Governorate League across all active students matching optional branch filter
@@ -138,15 +149,27 @@ export async function handleLeaderboardRequest(params: {
 
     if (branchFilter !== 'all' && uBranch !== branchFilter) continue;
 
+    const lastActiveRaw = u.lastActiveAt || u.updatedAt || u.createdAt || '';
+    const lastActiveMs = lastActiveRaw ? new Date(lastActiveRaw).getTime() : 0;
+    const isWithinWindow = lastActiveMs > 0 && nowMs - lastActiveMs <= windowMs;
+
     let points = totalPts;
     if (period === 'weekly') {
-      points = periodPointsByUid.has(uid)
-        ? (periodPointsByUid.get(uid) || 0)
-        : Number(u.weeklyPoints ?? totalPts);
+      if (periodPointsByUid.has(uid)) {
+        points = periodPointsByUid.get(uid) || 0;
+      } else if (attemptsQueryAuthoritative) {
+        points = 0;
+      } else {
+        points = isWithinWindow ? Number(u.weeklyPoints ?? totalPts) : 0;
+      }
     } else if (period === 'monthly') {
-      points = periodPointsByUid.has(uid)
-        ? (periodPointsByUid.get(uid) || 0)
-        : Number(u.monthlyPoints ?? totalPts);
+      if (periodPointsByUid.has(uid)) {
+        points = periodPointsByUid.get(uid) || 0;
+      } else if (attemptsQueryAuthoritative) {
+        points = 0;
+      } else {
+        points = isWithinWindow ? Number(u.monthlyPoints ?? totalPts) : 0;
+      }
     }
 
     const unameKey = String(u.username || uid).trim().toLowerCase();
@@ -162,7 +185,7 @@ export async function handleLeaderboardRequest(params: {
       examsCompleted:
         period === 'all'
           ? Number(u.examsCompleted || 0)
-          : periodExamsByUid.get(uid)?.size ?? Number(u.examsCompleted || 0),
+          : periodExamsByUid.get(uid)?.size ?? (isWithinWindow ? Number(u.examsCompleted || 0) : 0),
       streakDays: Number(u.streakDays || 0),
       isCurrentUser: uid === params.authUser.uid,
     };
@@ -174,7 +197,7 @@ export async function handleLeaderboardRequest(params: {
   }
 
   const rankings = Array.from(bestByUsername.values())
-    .sort((a, b) => b.points - a.points || b.examsCompleted - a.examsCompleted)
+    .sort((a, b) => b.points - a.points || b.totalPoints - a.totalPoints || b.examsCompleted - a.examsCompleted)
     .slice(0, 100)
     .map((item, idx) => ({ ...item, rank: idx + 1 }));
 
@@ -193,7 +216,9 @@ export async function handleLeaderboardRequest(params: {
       period,
       branch: branchFilter,
       rankings,
+      entries: rankings,
       league,
+      leagueCities: league,
       generatedAt: new Date().toISOString(),
     },
   };

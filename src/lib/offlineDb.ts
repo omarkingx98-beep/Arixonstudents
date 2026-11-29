@@ -124,7 +124,13 @@ function openOfflineDb(): Promise<IDBDatabase> {
     request.onsuccess = () => {
       const database = request.result;
       database.onversionchange = () => {
-        database.close();
+        try { database.close(); } catch {}
+        dbPromise = null;
+      };
+      database.onclose = () => {
+        dbPromise = null;
+      };
+      database.onabort = () => {
         dbPromise = null;
       };
       resolve(database);
@@ -146,41 +152,68 @@ function wrapTxError(err: any): Error {
   return err instanceof Error ? err : new Error(String(err || 'خطأ في التخزين المحلي'));
 }
 
-async function idbGet<T>(storeName: string, key: IDBValidKey): Promise<T | null> {
+function isClosingIdbError(err: any): boolean {
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    err?.name === 'InvalidStateError' ||
+    msg.includes('closing') ||
+    msg.includes('closed') ||
+    msg.includes('connection is closing')
+  );
+}
+
+async function withIdbRetry<T>(fn: (database: IDBDatabase) => Promise<T>): Promise<T> {
   try {
     const database = await openOfflineDb();
-    return await new Promise<T | null>((resolve, reject) => {
-      const tx = database.transaction(storeName, 'readonly');
-      const req = tx.objectStore(storeName).get(key);
-      req.onsuccess = () => resolve((req.result as T) ?? null);
-      req.onerror = () => reject(wrapTxError(req.error));
-    });
+    return await fn(database);
+  } catch (err: any) {
+    if (isClosingIdbError(err)) {
+      dbPromise = null;
+      const freshDb = await openOfflineDb();
+      return await fn(freshDb);
+    }
+    throw err;
+  }
+}
+
+async function idbGet<T>(storeName: string, key: IDBValidKey): Promise<T | null> {
+  try {
+    return await withIdbRetry((database) =>
+      new Promise<T | null>((resolve, reject) => {
+        const tx = database.transaction(storeName, 'readonly');
+        const req = tx.objectStore(storeName).get(key);
+        req.onsuccess = () => resolve((req.result as T) ?? null);
+        req.onerror = () => reject(wrapTxError(req.error));
+      })
+    );
   } catch {
     return null;
   }
 }
 
 async function idbPut<T>(storeName: string, value: T): Promise<void> {
-  const database = await openOfflineDb();
-  await new Promise<void>((resolve, reject) => {
-    const tx = database.transaction(storeName, 'readwrite');
-    const req = tx.objectStore(storeName).put(value);
-    req.onerror = () => reject(wrapTxError(req.error));
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(wrapTxError(tx.error));
-    tx.onabort = () => reject(wrapTxError(tx.error));
-  });
+  await withIdbRetry((database) =>
+    new Promise<void>((resolve, reject) => {
+      const tx = database.transaction(storeName, 'readwrite');
+      const req = tx.objectStore(storeName).put(value);
+      req.onerror = () => reject(wrapTxError(req.error));
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(wrapTxError(tx.error));
+      tx.onabort = () => reject(wrapTxError(tx.error));
+    })
+  );
 }
 
 async function idbDelete(storeName: string, key: IDBValidKey): Promise<void> {
-  const database = await openOfflineDb();
-  await new Promise<void>((resolve, reject) => {
-    const tx = database.transaction(storeName, 'readwrite');
-    const req = tx.objectStore(storeName).delete(key);
-    req.onerror = () => reject(wrapTxError(req.error));
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(wrapTxError(tx.error));
-  });
+  await withIdbRetry((database) =>
+    new Promise<void>((resolve, reject) => {
+      const tx = database.transaction(storeName, 'readwrite');
+      const req = tx.objectStore(storeName).delete(key);
+      req.onerror = () => reject(wrapTxError(req.error));
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(wrapTxError(tx.error));
+    })
+  );
 }
 
 async function idbGetAllByIndex<T>(
@@ -189,14 +222,15 @@ async function idbGetAllByIndex<T>(
   indexKey: IDBValidKey
 ): Promise<T[]> {
   try {
-    const database = await openOfflineDb();
-    return await new Promise<T[]>((resolve, reject) => {
-      const tx = database.transaction(storeName, 'readonly');
-      const idx = tx.objectStore(storeName).index(indexName);
-      const req = idx.getAll(indexKey);
-      req.onsuccess = () => resolve((req.result as T[]) || []);
-      req.onerror = () => reject(wrapTxError(req.error));
-    });
+    return await withIdbRetry((database) =>
+      new Promise<T[]>((resolve, reject) => {
+        const tx = database.transaction(storeName, 'readonly');
+        const idx = tx.objectStore(storeName).index(indexName);
+        const req = idx.getAll(indexKey);
+        req.onsuccess = () => resolve((req.result as T[]) || []);
+        req.onerror = () => reject(wrapTxError(req.error));
+      })
+    );
   } catch {
     return [];
   }

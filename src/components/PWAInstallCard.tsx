@@ -40,6 +40,7 @@ export const PWAInstallCard: React.FC<PWAInstallCardProps> = ({
   const { isAdmin } = useAdmin();
   const [copied, setCopied] = useState(false);
   const [showAdminDiagnostics, setShowAdminDiagnostics] = useState(false);
+  const [showManualHintNotice, setShowManualHintNotice] = useState(false);
 
   const handleCopyLink = () => {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
@@ -48,6 +49,17 @@ export const PWAInstallCard: React.FC<PWAInstallCardProps> = ({
       setTimeout(() => setCopied(false), 2500);
     }
   };
+
+  const handlePrimaryInstallClick = async () => {
+    setShowManualHintNotice(false);
+    refreshCheck();
+    const result = await triggerInstall();
+    if (result === 'unsupported') {
+      setShowManualHintNotice(true);
+    }
+  };
+
+  const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
 
   return (
     <div className="space-y-4 max-w-xl mx-auto">
@@ -158,50 +170,68 @@ export const PWAInstallCard: React.FC<PWAInstallCardProps> = ({
             </div>
           </div>
         ) : (
-          /* CASE 4: Android / Chrome / Edge */
+          /* CASE 4: Android / Chrome / Edge — Always show prominent direct install CTA */
           <div className="space-y-3">
-            {isInstallable ? (
-              <button
-                type="button"
-                id="pwa-primary-install-btn"
-                disabled={installStatus === 'installing'}
-                onClick={async () => {
-                  await triggerInstall();
-                }}
-                className="w-full py-3.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white font-black text-sm flex items-center justify-center gap-2.5 transition-all shadow-md shadow-blue-500/25 cursor-pointer disabled:opacity-50"
+            <button
+              type="button"
+              id="pwa-primary-install-btn"
+              disabled={installStatus === 'installing'}
+              onClick={handlePrimaryInstallClick}
+              className="w-full py-3.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white font-black text-sm flex items-center justify-center gap-2.5 transition-all shadow-md shadow-blue-500/25 cursor-pointer disabled:opacity-50"
+            >
+              {installStatus === 'installing' ? (
+                <>
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                  <span>جاري التثبيت...</span>
+                </>
+              ) : (
+                <>
+                  <Download className="w-5 h-5" />
+                  <span>تثبيت تطبيق Arixon الآن</span>
+                </>
+              )}
+            </button>
+
+            {(!isInstallable || showManualHintNotice) && (
+              <div
+                id="pwa-manual-guide-notice"
+                className="space-y-2.5"
               >
-                {installStatus === 'installing' ? (
-                  <>
-                    <Loader2 className="w-5 h-5 animate-spin" />
-                    <span>جاري التثبيت...</span>
-                  </>
-                ) : (
-                  <>
-                    <Download className="w-5 h-5" />
-                    <span>تثبيت تطبيق Arixon الآن</span>
-                  </>
+                {showManualHintNotice && (
+                  <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-xs font-semibold text-blue-800 dark:text-blue-200">
+                    {isInIframe
+                      ? 'نافذة التثبيت التلقائية متاحة عند فتح التطبيق في نافذة مستقلة أو من قائمة المتصفح (⋮).'
+                      : 'المتصفح لم يُظهر نافذة التثبيت التلقائية بعد — يمكنك التثبيت فوراً عبر قائمة المتصفح (⋮ ← تثبيت التطبيق).'}
+                  </div>
                 )}
-              </button>
-            ) : (
-              /* Chrome Android fallback if beforeinstallprompt not yet captured or native menu needed */
-              <div className="space-y-3">
+
                 <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300 space-y-1.5">
                   <p className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                     <Info className="w-4 h-4 text-blue-600 shrink-0" />
-                    <span>طريقة التثبيت المباشرة من المتصفح:</span>
+                    <span>التثبيت المباشر من قائمة المتصفح (Chrome / Edge):</span>
                   </p>
-                  <p>1. اضغط على قائمة المتصفح (⋮) في الزاوية العلوية لمتصفح Chrome.</p>
+                  <p>1. اضغط على قائمة المتصفح (⋮) في الزاوية العلوية.</p>
                   <p>2. اختر <strong>"تثبيت التطبيق"</strong> أو <strong>"إضافة إلى الشاشة الرئيسية"</strong>.</p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={refreshCheck}
-                  className="w-full py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>إعادة الفحص والتحقق من زر التثبيت</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={refreshCheck}
+                    className="flex-1 py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>تحديث الفحص</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyLink}
+                    className="flex-1 py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>{copied ? 'تم النسخ!' : 'نسخ رابط التثبيت'}</span>
+                  </button>
+                </div>
               </div>
             )}
 

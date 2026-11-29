@@ -181,15 +181,70 @@ export function parseCorrectAnswerIndex(rawCorrect: any, options: string[] = [])
 
 export type ResolvedKeySource = 'answerKeys' | 'questions' | 'yusufOverride' | 'physicsOverride' | 'chemistryBuiltin' | 'missing';
 
-export function hasCorruptChemistryReviews(examId: string, reviews: any): boolean {
-  if (examId !== CHEMISTRY_EXAM_ID || !Array.isArray(reviews) || reviews.length === 0) {
+export function hasCorruptExamReviews(examId: string, reviews: any): boolean {
+  if (!Array.isArray(reviews) || reviews.length === 0) {
     return false;
   }
-  const byId = new Map(CHEMISTRY_EXAM_QUESTIONS.map((q) => [q.id, q]));
-  return reviews.some((r: any) => {
-    const canon = byId.get(r?.questionId);
-    return Boolean(canon && Number(r?.correctAnswer) !== Number(canon.correctAnswer));
-  });
+
+  if (examId === CHEMISTRY_EXAM_ID) {
+    const byId = new Map(CHEMISTRY_EXAM_QUESTIONS.map((q) => [q.id, q]));
+    return reviews.some((r: any) => {
+      const canon = byId.get(r?.questionId);
+      return Boolean(canon && Number(r?.correctAnswer) !== Number(canon.correctAnswer));
+    });
+  }
+
+  if (examId === FIRST_EXAM_ID || examId === 'exam_physics_tw2009_01') {
+    const byId = new Map(FIRST_EXAM_QUESTIONS.map((q) => [q.id, q]));
+    const allZero = reviews.length > 1 && reviews.every((r: any) => Number(r?.correctAnswer) === 0);
+    if (allZero) return true;
+    return reviews.some((r: any) => {
+      if (r?.correctOptionId === 'opt_invalid' || Number(r?.correctAnswer) < 0) return true;
+      const canon = byId.get(r?.questionId);
+      return Boolean(canon && Number(r?.correctAnswer) !== Number(canon.correctAnswer));
+    });
+  }
+
+  if (examId === LITERARY_EXAM_ID || examId === 'exam_arabic_tw2009_01') {
+    const byId = new Map(LITERARY_EXAM_QUESTIONS.map((q) => [q.id, q]));
+    const totalPts = reviews.reduce((s: number, r: any) => s + Number(r?.points || 0), 0);
+    if (totalPts !== 100 && reviews.length === 20) return true;
+    return reviews.some((r: any) => {
+      if (Number(r?.points) !== 5) return true;
+      const canon = byId.get(r?.questionId);
+      return Boolean(canon && Number(r?.correctAnswer) !== Number(canon.correctAnswer));
+    });
+  }
+
+  if (examId === ISLAMIC_EXAM_ID || examId === 'exam_islamic_tw2009_01') {
+    const byId = new Map(ISLAMIC_EXAM_QUESTIONS.map((q) => [q.id, q]));
+    return reviews.some((r: any) => {
+      const canon = byId.get(r?.questionId);
+      return Boolean(canon && Number(r?.correctAnswer) !== Number(canon.correctAnswer));
+    });
+  }
+
+  if (examId === SURAH_YUSUF_EXAM_ID) {
+    return reviews.some((r: any) => {
+      const canon = SURAH_YUSUF_CORRECT_KEYS[r?.questionId];
+      return Boolean(canon && Number(r?.correctAnswer) !== Number(canon.correctAnswer));
+    });
+  }
+
+  const branchBank = LITERARY_BRANCH_QUESTIONS_BY_EXAM[examId];
+  if (branchBank) {
+    const byId = new Map(branchBank.map((q) => [q.id, q]));
+    return reviews.some((r: any) => {
+      const canon = byId.get(r?.questionId);
+      return Boolean(canon && Number(r?.correctAnswer) !== Number(canon.correctAnswer));
+    });
+  }
+
+  return false;
+}
+
+export function hasCorruptChemistryReviews(examId: string, reviews: any): boolean {
+  return hasCorruptExamReviews(examId, reviews);
 }
 
 export function resolveQuestionAnswerKey(params: {
@@ -548,14 +603,19 @@ export async function gradeAndSubmitExam(params: {
     const hasAnyStudentAnswer = Object.values(effectiveAnswers).some((v) => v !== null && v !== undefined);
     const storedScoreNum = Number(attemptData.score ?? 0);
     const storedReviewsEmpty = !Array.isArray(attemptData.reviews) || attemptData.reviews.length === 0;
-    const storedChemCorrupt = hasCorruptChemistryReviews(attemptData.examId || '', attemptData.reviews);
+    const storedReviewsCorrupt = hasCorruptExamReviews(attemptData.examId || '', attemptData.reviews);
+    const storedArabicTotalMismatch = Boolean(
+      (attemptData.examId === LITERARY_EXAM_ID || attemptData.examId === 'exam_arabic_tw2009_01') &&
+      Number(attemptData.totalPoints || 0) !== 100
+    );
     const isBrokenSubmittedAttempt = Boolean(
       attemptData.status === 'submitted' &&
       !forceRegrade &&
       attemptData.userId === userId &&
       ((storedScoreNum === 0 && hasAnyStudentAnswer) ||
         (storedReviewsEmpty && hasAnyStudentAnswer) ||
-        storedChemCorrupt)
+        storedReviewsCorrupt ||
+        storedArabicTotalMismatch)
     );
     const isSelfHealingRegrade = Boolean(isBrokenSubmittedAttempt);
 
@@ -980,7 +1040,10 @@ export async function gradeAndSubmitExam(params: {
     examTitle: attemptData.examTitle || examMeta?.title || '',
     examSubject: attemptData.examSubject || examMeta?.subjectNameAr || examMeta?.subject || '',
     lesson: attemptData.lesson || examMeta?.lesson || '',
-    totalPoints: attemptData.totalPoints || examMeta?.totalPoints || pointsCalculated || totalQuestions * 10,
+    totalPoints:
+      examId === LITERARY_EXAM_ID || examId === 'exam_arabic_tw2009_01'
+        ? 100
+        : (attemptData.totalPoints || examMeta?.totalPoints || pointsCalculated || totalQuestions * 10),
     source: effectiveSource,
     status: 'submitted',
     pendingReason: null,
@@ -1234,8 +1297,10 @@ export async function gradeAndSubmitExam(params: {
                 updatedAt: nowIso,
               }, params.idToken);
 
-              if (userPatchOk && pubPatchOk) {
-                profileSyncSucceeded = true;
+              if (userPatchOk) {
+                if (pubPatchOk) {
+                  profileSyncSucceeded = true;
+                }
                 pointsAwarded = ptsAdd;
                 updatedAttempt.pointsEarned = ptsAdd;
                 isFirstCompletion = true;
@@ -1326,4 +1391,168 @@ export async function autoCloseExpiredAttempts(userId?: string): Promise<{ close
   }
 
   return { closedCount };
+}
+
+/**
+ * Authoritative Server Review Fetch & Repair (post-submission only)
+ */
+export async function getOrRepairAttemptReview(params: {
+  attemptId: string;
+  userId: string;
+  userEmail?: string;
+  idToken?: string;
+}): Promise<{ status: number; body: Record<string, any> }> {
+  const { attemptId, userId, userEmail, idToken } = params;
+  if (!attemptId || !userId) {
+    return {
+      status: 400,
+      body: { ok: false, code: 'VALIDATE_INPUT', message: 'معرف المحاولة والمستخدم مطلوبان.' },
+    };
+  }
+
+  const { db, hasServiceAccount } = getAdminFirestore();
+  let attemptData: any = null;
+
+  if (hasServiceAccount && db) {
+    try {
+      const snap = await withTimeout(db.collection('attempts').doc(attemptId).get(), 4000, 'REVIEW_FETCH_ATTEMPT');
+      if (snap.exists) {
+        attemptData = { id: snap.id, ...snap.data() };
+      }
+    } catch {}
+  }
+
+  if (!attemptData && idToken) {
+    try {
+      const restDoc = await getRestDoc(`attempts/${attemptId}`, idToken);
+      if (restDoc) {
+        attemptData = { id: attemptId, ...restDoc };
+      }
+    } catch {}
+  }
+
+  if (!attemptData) {
+    return {
+      status: 404,
+      body: { ok: false, code: 'ATTEMPT_NOT_FOUND', message: 'المحاولة غير موجودة.' },
+    };
+  }
+
+  const isAdmin =
+    Boolean(
+      userEmail &&
+      ['omar88x99@gmail.com', 'omarkingx99@gmail.com', 'omarkingx98@gmail.com'].includes(userEmail.toLowerCase().trim())
+    ) || parseJwtIsAdmin(idToken);
+
+  if (attemptData.userId && attemptData.userId !== userId && !isAdmin) {
+    return {
+      status: 403,
+      body: { ok: false, code: 'AUTH_FAILED', message: 'غير مصرح لك بعرض مراجعة هذه المحاولة.' },
+    };
+  }
+
+  if (attemptData.status !== 'submitted' && attemptData.status !== 'submitted_pending') {
+    return {
+      status: 403,
+      body: { ok: false, code: 'VALIDATE_INPUT', message: 'لا يمكن عرض المراجعة قبل تسليم الامتحان.' },
+    };
+  }
+
+  // Recover answers cleanly from attempt doc, stored reviews, or subcollection
+  const recoveredAnswers: Record<string, number | string | null> = {};
+  if (attemptData.answers && typeof attemptData.answers === 'object') {
+    for (const [k, v] of Object.entries(attemptData.answers)) {
+      if (v !== null && v !== undefined) recoveredAnswers[k] = v as any;
+    }
+  }
+  if (Array.isArray(attemptData.reviews)) {
+    for (const rev of attemptData.reviews) {
+      if (rev?.questionId && recoveredAnswers[rev.questionId] === undefined) {
+        if (rev.studentAnswer !== null && rev.studentAnswer !== undefined) {
+          recoveredAnswers[rev.questionId] = rev.studentAnswer;
+        } else if (rev.studentOptionId) {
+          recoveredAnswers[rev.questionId] = rev.studentOptionId;
+        }
+      }
+    }
+  }
+  if (Object.keys(recoveredAnswers).length === 0) {
+    if (hasServiceAccount && db) {
+      try {
+        const subSnap = await withTimeout(db.collection('attempts').doc(attemptId).collection('answers').get(), 3000, 'REVIEW_SUB_ANS');
+        subSnap.docs.forEach((d) => {
+          const val = d.data()?.selectedAnswer ?? d.data()?.selectedOptionIndex;
+          if (val !== null && val !== undefined) recoveredAnswers[d.data()?.questionId || d.id] = val;
+        });
+      } catch {}
+    } else if (idToken) {
+      try {
+        const restAns = await getRestCollection(`attempts/${attemptId}/answers`, idToken);
+        restAns.forEach((d) => {
+          const val = d.data?.selectedAnswer ?? d.data?.selectedOptionIndex;
+          if (val !== null && val !== undefined) recoveredAnswers[d.data?.questionId || d.id] = val;
+        });
+      } catch {}
+    }
+  }
+
+  const examId = attemptData.examId || '';
+  const hasAnswers = Object.keys(recoveredAnswers).length > 0;
+  const reviewsEmpty = !Array.isArray(attemptData.reviews) || attemptData.reviews.length === 0;
+  const reviewsCorrupt = hasCorruptExamReviews(examId, attemptData.reviews);
+  const zeroScoreWithAnswers = Number(attemptData.score ?? 0) === 0 && hasAnswers;
+  const arabicPointsCorrupt = (examId === LITERARY_EXAM_ID || examId === 'exam_arabic_tw2009_01') && Number(attemptData.totalPoints || 0) !== 100;
+  const needsRepair =
+    attemptData.status === 'submitted_pending' ||
+    reviewsEmpty ||
+    reviewsCorrupt ||
+    zeroScoreWithAnswers ||
+    arabicPointsCorrupt;
+
+  if (!needsRepair) {
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        repaired: false,
+        attempt: attemptData,
+        reviews: attemptData.reviews || [],
+      },
+    };
+  }
+
+  const graded = await gradeAndSubmitExam({
+    attemptId,
+    userId: attemptData.userId || userId,
+    userEmail,
+    answers: recoveredAnswers,
+    clientAttemptData: {
+      ...attemptData,
+      totalPoints: examId === LITERARY_EXAM_ID || examId === 'exam_arabic_tw2009_01' ? 100 : attemptData.totalPoints,
+    },
+    idToken,
+    forceRegrade: false,
+  });
+
+  if (!graded.ok) {
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        repaired: false,
+        attempt: attemptData,
+        reviews: attemptData.reviews || [],
+      },
+    };
+  }
+
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      repaired: true,
+      attempt: graded.attempt,
+      reviews: graded.reviews || graded.attempt?.reviews || [],
+    },
+  };
 }

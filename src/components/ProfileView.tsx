@@ -125,7 +125,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     });
     if (candidate) {
       autoReconciledIdsRef.current.add(candidate.id);
-      syncAttemptNow(candidate).catch(() => {});
+      syncAttemptNow(candidate, { silent: true }).catch(() => {});
     }
   }, [examHistory, isOnline, isSyncing, syncAttemptNow]);
 

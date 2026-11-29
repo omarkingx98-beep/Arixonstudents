@@ -12,6 +12,7 @@ import {
   limit,
   onSnapshot,
   setDoc,
+  deleteDoc,
 } from 'firebase/firestore';
 import { db, sanitizeFirestoreData } from './firebase';
 import type { ForumPost, ForumReply, SubjectId } from '../types';
@@ -188,4 +189,9 @@ export async function reportForumPost(params: {
     createdAt: now,
     updatedAt: now,
   }));
+}
+
+export async function deleteForumPost(postId: string): Promise<void> {
+  const ref = doc(db, POSTS_COL, postId);
+  await deleteDoc(ref);
 }

@@ -104,6 +104,14 @@ export function usePWAInstall() {
       setInstallStatus('accepted');
     };
 
+    // Global listener registration
+    const listener = (prompt: any) => {
+      if (prompt) setDeferredPrompt(prompt);
+    };
+    if (globalState?.listeners) {
+      globalState.listeners.add(listener);
+    }
+
     // Standard DOM event fallback in case fired after component mount
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
@@ -122,6 +130,9 @@ export function usePWAInstall() {
     evaluateDiagnostics();
 
     return () => {
+      if (globalState?.listeners) {
+        globalState.listeners.delete(listener);
+      }
       window.removeEventListener('arixon:pwa-prompt-ready', onPromptReady);
       window.removeEventListener('arixon:pwa-app-installed', onAppInstalled);
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);

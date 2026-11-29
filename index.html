@@ -61,18 +61,16 @@
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192x192.png" />
     <link rel="icon" type="image/png" sizes="512x512" href="/icons/icon-512x512.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="manifest" href="/manifest.json" />
     <script>
       if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
-        window.addEventListener('load', function() {
-          navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' })
-            .then(function(reg) {
-              if (reg && reg.update) reg.update();
-            })
-            .catch(function(err) {
-              console.warn('[SW Registration Error]', err);
-            });
-        });
+        navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' })
+          .then(function(reg) {
+            if (reg && reg.update) reg.update();
+          })
+          .catch(function(err) {
+            console.warn('[SW Registration Error]', err);
+          });
       }
     </script>
 

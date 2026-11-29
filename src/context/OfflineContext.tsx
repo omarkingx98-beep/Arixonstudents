@@ -160,8 +160,31 @@ export const OfflineProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const syncingRef = useRef<boolean>(false);
   const uidRef = useRef<string | null>(null);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dismissedAttemptsRef = useRef<Set<string>>(new Set());
 
   uidRef.current = user?.uid || null;
+
+  // Restore dismissed notification IDs from sessionStorage to prevent banner reappearance across tabs
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem('arixon_dismissed_sync_attempts');
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) {
+          arr.forEach((id: string) => dismissedAttemptsRef.current.add(id));
+        }
+      }
+    } catch {}
+  }, []);
+
+  const markAttemptNotificationDismissed = useCallback((attemptId: string) => {
+    if (!attemptId) return;
+    dismissedAttemptsRef.current.add(attemptId);
+    try {
+      const arr = Array.from(dismissedAttemptsRef.current);
+      sessionStorage.setItem('arixon_dismissed_sync_attempts', JSON.stringify(arr));
+    } catch {}
+  }, []);
 
   const refreshPendingQueue = useCallback(async () => {
     const uid = uidRef.current;
@@ -183,16 +206,23 @@ export const OfflineProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [user?.uid, refreshPendingQueue]);
 
   const dismissSyncNotification = useCallback(() => {
+    if (lastSyncNotification?.attemptId) {
+      markAttemptNotificationDismissed(lastSyncNotification.attemptId);
+    }
     setLastSyncNotification(null);
-  }, []);
+  }, [lastSyncNotification, markAttemptNotificationDismissed]);
 
   useEffect(() => {
     if (!lastSyncNotification) return;
+    const currentAttemptId = lastSyncNotification.attemptId;
     const timer = setTimeout(() => {
+      if (currentAttemptId) {
+        markAttemptNotificationDismissed(currentAttemptId);
+      }
       setLastSyncNotification(null);
     }, 4000);
     return () => clearTimeout(timer);
-  }, [lastSyncNotification]);
+  }, [lastSyncNotification, markAttemptNotificationDismissed]);
 
   const clearSyncError = useCallback(() => {
     setLastSyncError(null);
@@ -321,7 +351,12 @@ export const OfflineProvider: React.FC<{ children: React.ReactNode }> = ({ child
           syncedAt: Date.now(),
           attempt: gradedAttempt,
         };
-        if (!options?.silent && json.code !== 'ALREADY_SUBMITTED' && attempt.status !== 'submitted') {
+        if (
+          !options?.silent &&
+          json.code !== 'ALREADY_SUBMITTED' &&
+          attempt.status !== 'submitted' &&
+          !dismissedAttemptsRef.current.has(attempt.id)
+        ) {
           setLastSyncNotification(notif);
         }
 
@@ -563,7 +598,7 @@ export const OfflineProvider: React.FC<{ children: React.ReactNode }> = ({ child
         await refreshPendingQueue();
 
         if (anySynced) {
-          if (latestNotif) {
+          if (latestNotif && !dismissedAttemptsRef.current.has(latestNotif.attemptId)) {
             setLastSyncNotification(latestNotif);
           }
           try {

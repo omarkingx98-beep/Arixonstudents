@@ -53,9 +53,20 @@ export const PWAInstallCard: React.FC<PWAInstallCardProps> = ({
   const handlePrimaryInstallClick = async () => {
     setShowManualHintNotice(false);
     refreshCheck();
-    const result = await triggerInstall();
-    if (result === 'unsupported') {
-      setShowManualHintNotice(true);
+    if (isInstallable) {
+      const result = await triggerInstall();
+      if (result === 'unsupported') {
+        setShowManualHintNotice(true);
+      }
+    } else {
+      if (isInIframe) {
+        window.open(window.location.origin + '/install', '_blank');
+        return;
+      }
+      const result = await triggerInstall();
+      if (result === 'unsupported') {
+        setShowManualHintNotice(true);
+      }
     }
   };
 
@@ -172,6 +183,13 @@ export const PWAInstallCard: React.FC<PWAInstallCardProps> = ({
         ) : (
           /* CASE 4: Android / Chrome / Edge — Always show prominent direct install CTA */
           <div className="space-y-3">
+            {isInstallable && (
+              <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-800 dark:text-emerald-300 flex items-center justify-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                <span>جاهز للتثبيت بنقرة واحدة! اضغط الزر أدناه لتأكيد التثبيت.</span>
+              </div>
+            )}
+
             <button
               type="button"
               id="pwa-primary-install-btn"
@@ -184,10 +202,20 @@ export const PWAInstallCard: React.FC<PWAInstallCardProps> = ({
                   <Loader2 className="w-5 h-5 animate-spin" />
                   <span>جاري التثبيت...</span>
                 </>
+              ) : isInstallable ? (
+                <>
+                  <Download className="w-5 h-5" />
+                  <span>تثبيت تطبيق Arixon الآن (مباشر)</span>
+                </>
+              ) : isInIframe ? (
+                <>
+                  <ExternalLink className="w-5 h-5" />
+                  <span>فتح نافذة التثبيت في علامة تبويب جديدة</span>
+                </>
               ) : (
                 <>
                   <Download className="w-5 h-5" />
-                  <span>تثبيت تطبيق Arixon الآن</span>
+                  <span>تثبيت تطبيق Arixon على جهازك</span>
                 </>
               )}
             </button>
@@ -197,11 +225,15 @@ export const PWAInstallCard: React.FC<PWAInstallCardProps> = ({
                 id="pwa-manual-guide-notice"
                 className="space-y-2.5"
               >
-                {showManualHintNotice && (
+                {isInIframe && (
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs font-semibold text-amber-800 dark:text-amber-200">
+                    أنت تتصفح حالياً من داخل إطار معزول (iFrame)، وتمنع المتصفحات إظهار نافذة التثبيت داخل الإطارات. اضغط الزر أعلاه لفتح التطبيق في نافذة مستقلة لتشغيل التثبيت المباشر فوراً.
+                  </div>
+                )}
+
+                {!isInIframe && showManualHintNotice && (
                   <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-xs font-semibold text-blue-800 dark:text-blue-200">
-                    {isInIframe
-                      ? 'نافذة التثبيت التلقائية متاحة عند فتح التطبيق في نافذة مستقلة أو من قائمة المتصفح (⋮).'
-                      : 'المتصفح لم يُظهر نافذة التثبيت التلقائية بعد — يمكنك التثبيت فوراً عبر قائمة المتصفح (⋮ ← تثبيت التطبيق).'}
+                    إذا لم تظهر نافذة التثبيت المنبثقة فوراً، يمكنك التثبيت فوراً عبر قائمة المتصفح (⋮ ← تثبيت التطبيق) أو من أيقونة (⤓) في شريط العنوان.
                   </div>
                 )}
 
@@ -217,11 +249,17 @@ export const PWAInstallCard: React.FC<PWAInstallCardProps> = ({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={refreshCheck}
+                    onClick={async () => {
+                      refreshCheck();
+                      const res = await triggerInstall();
+                      if (res === 'unsupported') {
+                        setShowManualHintNotice(true);
+                      }
+                    }}
                     className="flex-1 py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    <span>تحديث الفحص</span>
+                    <span>إعادة الفحص وإظهار التثبيت</span>
                   </button>
                   <button
                     type="button"

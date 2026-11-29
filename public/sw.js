@@ -11,6 +11,7 @@ const DEV_FALLBACK_ASSETS = [
   '/apple-touch-icon.png',
   '/icons/icon-192x192.png',
   '/icons/icon-512x512.png',
+  '/icons/icon-maskable-512x512.png',
 ];
 
 const INJECTED_PRECACHE_ASSETS = [/*__PRECACHE_MANIFEST__*/];

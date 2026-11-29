@@ -396,11 +396,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 id="open-pwa-install-btn"
                 type="button"
                 onClick={() => {
-                  if (isInstallable) {
-                    triggerInstall();
-                  } else {
-                    setActiveSubView('install');
-                  }
+                  setActiveSubView('install');
                 }}
                 className="w-full flex items-center justify-between p-3 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors text-sm font-semibold cursor-pointer"
               >
@@ -412,6 +408,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {isInstalled ? (
                     <span className="text-[10px] bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-400 px-2.5 py-0.5 rounded-full font-bold">
                       مثبّت ✅
+                    </span>
+                  ) : isInstallable ? (
+                    <span className="text-[10px] bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-400 px-2.5 py-0.5 rounded-full font-bold flex items-center gap-1 animate-pulse">
+                      <Download className="w-3 h-3" />
+                      جاهز للتثبيت
                     </span>
                   ) : (
                     <span className="text-[10px] bg-purple-100 text-purple-700 dark:bg-purple-950/70 dark:text-purple-400 px-2 py-0.5 rounded-full font-bold flex items-center gap-1">

@@ -13,6 +13,7 @@ import {
   Award,
   WifiOff,
   Filter,
+  Trash2,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -26,6 +27,7 @@ import {
   toggleReplyHelpful,
   markForumPostResolved,
   reportForumPost,
+  deleteForumPost,
 } from '../lib/forumService';
 import type { ForumPost, ForumReply, SubjectId } from '../types';
 
@@ -73,6 +75,10 @@ export const CommunityForumView: React.FC = () => {
   const [reportTarget, setReportTarget] = useState<ForumPost | null>(null);
   const [reportReason, setReportReason] = useState('');
   const [isReporting, setIsReporting] = useState(false);
+
+  // Delete Post Modal
+  const [postToDelete, setPostToDelete] = useState<ForumPost | null>(null);
+  const [isDeletingPost, setIsDeletingPost] = useState(false);
 
   // Inline feedback banner (replaces alert/prompt)
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -268,6 +274,38 @@ export const CommunityForumView: React.FC = () => {
     }
   };
 
+  const handleConfirmDeletePost = async () => {
+    if (!postToDelete || !profile?.uid) return;
+    const canDelete =
+      postToDelete.authorId === profile.uid ||
+      profile.role === 'admin' ||
+      profile.role === 'super_admin';
+    if (!canDelete) {
+      setFeedback({ type: 'error', message: 'ليس لديك صلاحية لحذف هذا المنشور.' });
+      setPostToDelete(null);
+      return;
+    }
+
+    try {
+      setIsDeletingPost(true);
+      await deleteForumPost(postToDelete.id);
+      setPosts((prev) => prev.filter((p) => p.id !== postToDelete.id));
+      if (activePost?.id === postToDelete.id) {
+        setActivePost(null);
+      }
+      setFeedback({ type: 'success', message: 'تم حذف المنشور بنجاح.' });
+      setPostToDelete(null);
+    } catch (err: any) {
+      const rawMsg = String(err?.message || '');
+      setFeedback({
+        type: 'error',
+        message: rawMsg || 'تعذر حذف المنشور، يرجى المحاولة لاحقاً.',
+      });
+    } finally {
+      setIsDeletingPost(false);
+    }
+  };
+
   return (
     <div id="community-forum-view" className="space-y-5 pb-20 md:pb-8">
       {/* Header */}
@@ -426,12 +464,29 @@ export const CommunityForumView: React.FC = () => {
                     </div>
                   </div>
 
-                  {post.resolved && (
-                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-400 shrink-0">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>محلول</span>
-                    </span>
-                  )}
+                  <div className="flex items-center gap-2 shrink-0">
+                    {post.resolved && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-400 shrink-0">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>محلول</span>
+                      </span>
+                    )}
+                    {profile?.uid && (post.authorId === profile.uid || profile.role === 'admin' || profile.role === 'super_admin') && (
+                      <button
+                        type="button"
+                        title="حذف هذا المنشور"
+                        aria-label="حذف هذا المنشور"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPostToDelete(post);
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-transparent hover:border-rose-200 dark:hover:border-rose-900 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>حذف</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-3 whitespace-pre-line">
@@ -580,13 +635,26 @@ export const CommunityForumView: React.FC = () => {
                   {activePost.title}
                 </h3>
               </div>
-              <button
-                type="button"
-                onClick={() => setActivePost(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {profile?.uid && (activePost.authorId === profile.uid || profile.role === 'admin' || profile.role === 'super_admin') && (
+                  <button
+                    type="button"
+                    title="حذف هذا السؤال"
+                    onClick={() => setPostToDelete(activePost)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-200 dark:border-rose-900/50 bg-rose-50/60 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 text-xs font-bold hover:bg-rose-100 dark:hover:bg-rose-950/60 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>حذف السؤال</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActivePost(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
@@ -730,6 +798,54 @@ export const CommunityForumView: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Post Confirmation Modal */}
+      {postToDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs">
+          <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#111625] border border-slate-200 dark:border-slate-800 p-5 shadow-2xl space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto">
+              <Trash2 className="w-6 h-6" />
+            </div>
+            <div className="text-center space-y-1.5">
+              <h4 className="font-bold text-sm sm:text-base text-slate-900 dark:text-white">
+                تأكيد حذف المنشور
+              </h4>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                هل أنت متأكد من رغبتك في حذف سؤال «<span className="font-bold text-slate-800 dark:text-slate-200">{postToDelete.title}</span>»؟ سيتم حذف السؤال بشكل نهائي.
+              </p>
+            </div>
+            <div className="flex items-center justify-center gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={isDeletingPost}
+                onClick={() => setPostToDelete(null)}
+                className="flex-1 py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-300 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                id="forum-confirm-delete-post-btn"
+                disabled={isDeletingPost}
+                onClick={handleConfirmDeletePost}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {isDeletingPost ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>جارٍ الحذف...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>نعم، احذف</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
       )}

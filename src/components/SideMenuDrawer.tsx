@@ -15,7 +15,8 @@ import {
   MessageCircle,
   MessageSquare,
   Swords,
-  Calendar
+  Calendar,
+  Smartphone,
 } from 'lucide-react';
 import { Logo } from './Logo';
 import { useAuth } from '../context/AuthContext';
@@ -262,6 +263,22 @@ export const SideMenuDrawer: React.FC<SideMenuDrawerProps> = ({
                 )}
               </button>
             </div>
+
+            <button
+              onClick={() => {
+                onClose();
+                onNavigate('install');
+              }}
+              className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl bg-purple-500/10 hover:bg-purple-500/20 border border-purple-500/30 text-purple-700 dark:text-purple-300 text-xs font-bold transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-2">
+                <Smartphone className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+                <span>تثبيت تطبيق Arixon على جهازك</span>
+              </div>
+              <span className="text-[10px] bg-purple-600 text-white px-2 py-0.5 rounded-full font-bold">
+                تثبيت PWA
+              </span>
+            </button>
 
             <button
               onClick={handleSettingsClick}

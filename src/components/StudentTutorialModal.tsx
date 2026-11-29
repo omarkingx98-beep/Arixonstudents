@@ -129,12 +129,12 @@ export const StudentTutorialModal: React.FC<StudentTutorialModalProps> = ({
 
             <div className="p-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800/90 flex items-start gap-3">
               <div className="w-8 h-8 rounded-xl bg-emerald-500/10 text-emerald-600 flex items-center justify-center flex-shrink-0 mt-0.5">
-                <TrendingUp className="w-4 h-4" />
+                <ShieldCheck className="w-4 h-4" />
               </div>
               <div>
-                <h5 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white">إعادة تقديم الامتحانات لتحسين درجاتك</h5>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  يمكنك إعادة أي امتحان لترسيخ المفاهيم التي أخطأت بها ورفع مجموع نقاطك وتصنيفك في لوحة الشرف.
+                <h5 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white">محاولة واحدة رسمية لكل امتحان ومراجعة الأخطاء</h5>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                  كل امتحان رسمي متاح لمحاولة واحدة فقط لضمان عدالة التنافس في لوحة الصدارة. وبعد التسليم، يمكنك مراجعة كافة الإجابات والحلول النموذجية وبنك الأخطاء في أي وقت دون إعادة الامتحان.
                 </p>
               </div>
             </div>
@@ -161,7 +161,7 @@ export const StudentTutorialModal: React.FC<StudentTutorialModalProps> = ({
             <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/60 dark:border-emerald-900/40">
               <Award className="w-5 h-5 text-emerald-600 mx-auto mb-1.5" />
               <span className="font-bold text-xs text-slate-900 dark:text-white block">نقاط فورية معلنة</span>
-              <span className="text-[11px] text-slate-500">كل سؤال يحمل نقاطاً محددة (5 أو 10 نقاط) تضاف فوراً لرصيدك.</span>
+              <span className="text-[11px] text-slate-500">يُوضَّح وزن كل سؤال (1 أو 5 أو 10 نقاط) في بطاقة الامتحان وتُضاف نقاطك فوراً عند التسليم.</span>
             </div>
 
             <div className="p-3 rounded-2xl bg-purple-50 dark:bg-purple-950/40 border border-purple-200/60 dark:border-purple-900/40">

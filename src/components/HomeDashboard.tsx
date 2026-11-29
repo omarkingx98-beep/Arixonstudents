@@ -1,23 +1,37 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { 
-  Trophy, 
-  Award, 
-  BookOpen, 
-  Percent, 
-  ArrowLeft, 
-  Sparkles, 
-  Calendar, 
-  Flame, 
+import { useLanguage } from '../context/LanguageContext';
+import {
+  Trophy,
+  Award,
+  BookOpen,
+  Percent,
+  ArrowLeft,
+  Sparkles,
+  Calendar,
+  Flame,
   Compass,
   Clock,
   Play,
-  UserPlus,
   KeyRound,
   X,
+  Swords,
+  MessageSquare,
+  Target,
+  MapPin,
 } from 'lucide-react';
 import { PromoCarousel } from './PromoCarousel';
-import type { NavigationTab } from '../types';
+import {
+  getExamsList,
+  fetchLeaderboardWithFilters,
+  type ServerLeaderboardResponse,
+} from '../lib/examService';
+import {
+  getMistakeQuestionsAndAnalytics,
+  TAWJIHI_2009_EXAM_DATES,
+  type SubjectWeaknessSummary,
+} from '../lib/studyPlanService';
+import type { Exam, NavigationTab } from '../types';
 
 interface HomeDashboardProps {
   onNavigate: (tab: NavigationTab) => void;
@@ -26,55 +40,185 @@ interface HomeDashboardProps {
   onOpenSecuritySettings?: () => void;
 }
 
-export const HomeDashboard: React.FC<HomeDashboardProps> = ({ 
-  onNavigate, 
-  onOpenTutorial,
-  onOpenUserSearch,
+const WEEKLY_GOAL_STORAGE_KEY = 'arixon_weekly_goal_pts';
+
+export const HomeDashboard: React.FC<HomeDashboardProps> = ({
+  onNavigate,
   onOpenSecuritySettings,
 }) => {
   const { user, profile, hasPasswordProvider } = useAuth();
-  const [isDismissedPasswordBanner, setIsDismissedPasswordBanner] = React.useState(false);
+  const { language, t } = useLanguage();
+  const [isDismissedPasswordBanner, setIsDismissedPasswordBanner] = useState(false);
+
+  // Live Clock
+  const [now, setNow] = useState<Date>(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 30000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Weekly Goal Target (persisted locally)
+  const [weeklyTarget, setWeeklyTarget] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(WEEKLY_GOAL_STORAGE_KEY));
+      if (saved && saved >= 50 && saved <= 2000) return saved;
+    } catch {}
+    return 200;
+  });
+  const [isEditingGoal, setIsEditingGoal] = useState(false);
+
+  // Live Data for Rich Dashboard
+  const [exams, setExams] = useState<Exam[]>([]);
+  const [weeklyBoard, setWeeklyBoard] = useState<ServerLeaderboardResponse | null>(null);
+  const [weaknesses, setWeaknesses] = useState<SubjectWeaknessSummary[]>([]);
+  const [mistakesCount, setMistakesCount] = useState(0);
+
+  const userBranch =
+    profile?.branch === 'أدبي' ? 'أدبي' : profile?.branch === 'علمي' ? 'علمي' : 'all';
+
+  useEffect(() => {
+    if (!profile?.uid) return;
+    let mounted = true;
+    Promise.all([
+      getExamsList('all', profile.uid, userBranch).catch(() => [] as Exam[]),
+      fetchLeaderboardWithFilters('weekly', userBranch).catch(() => null),
+      getMistakeQuestionsAndAnalytics(profile.uid).catch(() => ({ mistakes: [], subjectAnalytics: [] })),
+    ]).then(([exList, wb, mRes]) => {
+      if (!mounted) return;
+      setExams(exList);
+      setWeeklyBoard(wb);
+      setWeaknesses(mRes.subjectAnalytics);
+      setMistakesCount(mRes.mistakes.length);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [profile?.uid, userBranch]);
 
   // Real statistics strictly calculated from stored Firestore user data
   const totalPoints = profile?.totalPoints ?? 0;
+  const weeklyPoints = profile?.weeklyPoints ?? 0;
   const examsCompleted = profile?.examsCompleted ?? 0;
   const correctAnswers = profile?.correctAnswers ?? 0;
   const wrongAnswers = profile?.wrongAnswers ?? 0;
+  const streakDays = profile?.streakDays ?? 0;
   const totalQuestionsAnswered = correctAnswers + wrongAnswers;
 
-  const accuracyFormatted = totalQuestionsAnswered > 0 
-    ? `${Math.round((correctAnswers / totalQuestionsAnswered) * 100)}%`
-    : '0%';
+  const accuracyFormatted =
+    totalQuestionsAnswered > 0
+      ? `${Math.round((correctAnswers / totalQuestionsAnswered) * 100)}%`
+      : '0%';
 
-  const rankFormatted = totalPoints > 0 ? 'نشط' : 'غير مصنّف';
+  const myWeeklyRankEntry = useMemo(() => {
+    if (!weeklyBoard?.entries || !profile?.uid) return null;
+    return weeklyBoard.entries.find((e) => e.uid === profile.uid) || null;
+  }, [weeklyBoard, profile?.uid]);
+
+  const topThreeWeekly = useMemo(
+    () => (weeklyBoard?.entries || []).slice(0, 3),
+    [weeklyBoard]
+  );
+
+  const nearbyCompetitors = useMemo(() => {
+    const entries = weeklyBoard?.entries || [];
+    if (!entries.length || !profile?.uid) return entries.slice(0, 3);
+    const idx = entries.findIndex((e) => e.uid === profile.uid);
+    if (idx === -1) return entries.slice(0, 3);
+    const start = Math.max(0, idx - 1);
+    return entries.slice(start, start + 3);
+  }, [weeklyBoard, profile?.uid]);
+
+  const nextExam = useMemo(() => {
+    return (
+      exams.find((e) => e.userAttemptStatus === 'in_progress') ||
+      exams.find((e) => e.userAttemptStatus === 'not_started') ||
+      exams[0] ||
+      null
+    );
+  }, [exams]);
+
+  const nextScheduleExam = useMemo(() => {
+    const filtered = TAWJIHI_2009_EXAM_DATES.filter(
+      (d) => d.branch === 'مشترك' || userBranch === 'all' || d.branch === userBranch
+    );
+    return filtered[0] || null;
+  }, [userBranch]);
+
+  const weeklyProgressPct = Math.min(100, Math.round((weeklyPoints / Math.max(1, weeklyTarget)) * 100));
+
+  const timeFormatted = useMemo(() => {
+    try {
+      return now.toLocaleTimeString(language === 'en' ? 'en-US' : 'ar-EG', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return now.toLocaleTimeString();
+    }
+  }, [now, language]);
+
+  const dateFormatted = useMemo(() => {
+    try {
+      return now.toLocaleDateString(language === 'en' ? 'en-US' : 'ar-EG', {
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+      });
+    } catch {
+      return now.toLocaleDateString();
+    }
+  }, [now, language]);
+
+  const handleSaveWeeklyGoal = (val: number) => {
+    setWeeklyTarget(val);
+    setIsEditingGoal(false);
+    try {
+      localStorage.setItem(WEEKLY_GOAL_STORAGE_KEY, String(val));
+    } catch {}
+  };
 
   return (
     <div className="space-y-6 pb-20 md:pb-8">
-      {/* Top Greeting Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+      {/* Top Greeting & Live Clock Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white">
-              مرحبًا، {profile?.displayName || profile?.username} 👋
-            </h1>
+          <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white">
+            {language === 'en'
+              ? `Welcome, ${profile?.displayName || profile?.username}`
+              : `مرحبًا، ${profile?.displayName || profile?.username}`}
+          </h1>
+          <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
+            <span>{dateFormatted}</span>
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1 font-semibold tabular-nums text-slate-700 dark:text-slate-200">
+              <Clock className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+              <span>{timeFormatted}</span>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>{profile?.branch || 'توجيهي 2009'}</span>
           </div>
-          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            جيل 2009 — طريقك نحو التفوق والتميز التنافسي يبدأ هنا
-          </p>
         </div>
 
-        {/* Tawjihi 2009 Badge */}
-        <div className="inline-flex items-center self-start sm:self-auto gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-900/60">
-          <Sparkles className="w-3.5 h-3.5" />
-          <span>توجيهي 2009</span>
+        {/* Streak + Governorate Rank Quick Summary */}
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          {profile?.city && (
+            <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+              <MapPin className="w-3.5 h-3.5 text-blue-500" />
+              <span>{profile.city}</span>
+            </span>
+          )}
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-900/60 tabular-nums">
+            <Flame className="w-3.5 h-3.5" />
+            <span>{streakDays} يوم</span>
+          </span>
         </div>
       </div>
 
       {/* Google User Without Password Reminder Banner */}
       {!hasPasswordProvider && !isDismissedPasswordBanner && user?.email && (
-        <div 
+        <div
           id="google-password-reminder-banner"
-          className="p-3.5 rounded-2xl bg-gradient-to-r from-amber-500/15 via-amber-500/5 to-blue-500/10 border border-amber-500/30 flex items-center justify-between gap-3 text-right animate-fadeIn"
+          className="p-3.5 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-300/70 dark:border-amber-800/60 flex items-center justify-between gap-3"
         >
           <div className="flex items-center gap-3">
             <div className="p-2 rounded-xl bg-amber-500 text-white shrink-0">
@@ -95,7 +239,7 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
               <button
                 type="button"
                 onClick={onOpenSecuritySettings}
-                className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer"
+                className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition-all cursor-pointer"
               >
                 تعيين كلمة سر
               </button>
@@ -112,121 +256,285 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
         </div>
       )}
 
-      {/* Promotional Banners Carousel (Part G) */}
+      {/* Promotional Banners Carousel */}
       <PromoCarousel onNavigate={onNavigate} />
+
+      {/* 4 Primary KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        {/* Points */}
-        <div 
+        <div
           id="stat-points-card"
-          className="p-4 rounded-2xl border border-slate-200/90 dark:border-slate-800/90 bg-white dark:bg-[#111625] shadow-xs"
+          className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111625]"
         >
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mb-1.5">
-            <span className="text-xs font-semibold">النقاط</span>
-            <div className="p-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400">
-              <Award className="w-4 h-4" />
-            </div>
+            <span className="text-xs font-semibold">{t('stats.points', 'النقاط')}</span>
+            <Award className="w-4 h-4 text-blue-600 dark:text-blue-400" />
           </div>
-          <div className="text-2xl font-black text-slate-900 dark:text-white font-['Plus_Jakarta_Sans',sans-serif]">
+          <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">
             {totalPoints.toLocaleString()}
           </div>
-          <div className="text-[11px] text-slate-400 mt-1">
-            {totalPoints === 0 ? 'لم تبدأ التجميع بعد' : 'مجموع نقاطك الكلي'}
+          <div className="text-[11px] text-slate-400 mt-1 tabular-nums">
+            أسبوعياً: {weeklyPoints.toLocaleString()} نقطة
           </div>
         </div>
 
-        {/* Rank */}
-        <div 
+        <div
           id="stat-rank-card"
-          className="p-4 rounded-2xl border border-slate-200/90 dark:border-slate-800/90 bg-white dark:bg-[#111625] shadow-xs"
+          onClick={() => onNavigate('leaderboard')}
+          className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111625] hover:border-blue-400/60 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mb-1.5">
-            <span className="text-xs font-semibold">الترتيب</span>
-            <div className="p-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400">
-              <Trophy className="w-4 h-4" />
-            </div>
+            <span className="text-xs font-semibold">{t('stats.rank', 'الترتيب')}</span>
+            <Trophy className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
-          <div className="text-2xl font-black text-slate-900 dark:text-white">
-            {rankFormatted}
+          <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">
+            {myWeeklyRankEntry ? `#${myWeeklyRankEntry.rank}` : totalPoints > 0 ? 'نشط' : '—'}
           </div>
           <div className="text-[11px] text-slate-400 mt-1">
-            {totalPoints === 0 ? 'يتطلب إكمال اختبار' : 'ضمن لوحة الشرف'}
+            {totalPoints === 0 ? 'يتطلب إكمال اختبار' : 'ترتيبك هذا الأسبوع'}
           </div>
         </div>
 
-        {/* Exams */}
-        <div 
+        <div
           id="stat-exams-card"
-          className="p-4 rounded-2xl border border-slate-200/90 dark:border-slate-800/90 bg-white dark:bg-[#111625] shadow-xs"
+          onClick={() => onNavigate('exams')}
+          className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111625] hover:border-blue-400/60 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mb-1.5">
-            <span className="text-xs font-semibold">الاختبارات</span>
-            <div className="p-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400">
-              <BookOpen className="w-4 h-4" />
-            </div>
+            <span className="text-xs font-semibold">{t('stats.exams_completed', 'الاختبارات')}</span>
+            <BookOpen className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
           </div>
-          <div className="text-2xl font-black text-slate-900 dark:text-white font-['Plus_Jakarta_Sans',sans-serif]">
+          <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">
             {examsCompleted}
           </div>
-          <div className="text-[11px] text-slate-400 mt-1">
-            {examsCompleted === 0 ? '0 اختبار منجز' : 'امتحان تم تسليمه'}
+          <div className="text-[11px] text-slate-400 mt-1 tabular-nums">
+            {exams.length > 0 ? `من أصل ${exams.length} متاح` : 'امتحان تم تسليمه'}
           </div>
         </div>
 
-        {/* Accuracy */}
-        <div 
+        <div
           id="stat-accuracy-card"
-          className="p-4 rounded-2xl border border-slate-200/90 dark:border-slate-800/90 bg-white dark:bg-[#111625] shadow-xs"
+          onClick={() => onNavigate('study-plan')}
+          className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111625] hover:border-blue-400/60 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mb-1.5">
-            <span className="text-xs font-semibold">نسبة الإجابات الصحيحة</span>
-            <div className="p-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400">
-              <Percent className="w-4 h-4" />
-            </div>
+            <span className="text-xs font-semibold">{t('stats.accuracy', 'نسبة الدقة')}</span>
+            <Percent className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <div className="text-2xl font-black text-slate-900 dark:text-white font-['Plus_Jakarta_Sans',sans-serif]">
+          <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">
             {accuracyFormatted}
           </div>
-          <div className="text-[11px] text-slate-400 mt-1">
-            {totalQuestionsAnswered === 0 ? 'لا توجد إجابات بعد' : `${correctAnswers} إجابة صحيحة`}
+          <div className="text-[11px] text-slate-400 mt-1 tabular-nums">
+            {mistakesCount > 0 ? `${mistakesCount} سؤال ببنك الأخطاء` : `${correctAnswers} إجابة صحيحة`}
           </div>
         </div>
       </div>
 
-      {/* Hero Action Card */}
-      <div 
+      {/* Dynamic Hero Action Card (Adapts cleanly for returning vs first-time student) */}
+      <div
         id="home-hero-banner"
         className="relative overflow-hidden rounded-3xl border border-blue-200/70 dark:border-blue-900/50 bg-gradient-to-br from-blue-600 via-indigo-600 to-blue-700 text-white p-6 sm:p-8 shadow-lg shadow-blue-500/10"
       >
-        <div className="relative z-10 max-w-xl">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-white/25 text-white mb-3">
-            <Flame className="w-3.5 h-3.5 text-amber-300" />
-            <span>امتحان الفيزياء متاح الآن — الزخم الخطي والدفع</span>
+        <div className="relative z-10 max-w-2xl space-y-3">
+          <div className="text-xs font-semibold text-blue-100">
+            {nextExam
+              ? `${nextExam.subjectNameAr} · ${nextExam.questionCount} سؤال · ${nextExam.durationMinutes} دقيقة`
+              : 'منظومة امتحانات توجيهي 2009'}
           </div>
 
-          <h2 className="text-xl sm:text-2xl md:text-3xl font-extrabold leading-tight mb-2">
-            مستعد تتحدى نفسك في أول امتحان؟
+          <h2 className="text-xl sm:text-2xl md:text-3xl font-extrabold leading-tight">
+            {examsCompleted > 0
+              ? nextExam && nextExam.userAttemptStatus === 'in_progress'
+                ? `تابع امتحانك المفتوح: ${nextExam.title}`
+                : nextExam && nextExam.userAttemptStatus === 'not_started'
+                ? `التحدي القادم: ${nextExam.title}`
+                : `أحسنت! أكملت ${examsCompleted} امتحانات بدقة ${accuracyFormatted}`
+              : 'مستعد تتحدى نفسك في أول امتحان؟'}
           </h2>
-          <p className="text-sm text-blue-100 leading-relaxed mb-6">
-            منظومة امتحانات Arixon التنافسية تتيح لك اختبار مستواك الحقيقي في منهاج التوجيهي (2009) بأسئلة دقيقة، مؤقت زمني وتصحيح تلقائي لحصد النقاط والصعود في لوحة الشرف.
+
+          <p className="text-sm text-blue-100 leading-relaxed max-w-xl">
+            {examsCompleted > 0
+              ? 'حافظ على تقدمك في لوحة الصدارة، راجع أخطاءك عبر البطاقات الذكية، أو نافس أصدقاءك في التحديات.'
+              : 'منظومة امتحانات Arixon التنافسية تتيح لك اختبار مستواك الحقيقي في منهاج التوجيهي (2009) بأسئلة دقيقة وتصحيح فوري.'}
           </p>
 
-          <button
-            id="home-start-exam-btn"
-            onClick={() => onNavigate('exams')}
-            className="inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-white text-blue-700 hover:bg-blue-50 font-bold text-sm shadow-md transition-all transform active:scale-95 cursor-pointer"
-          >
-            <Play className="w-4 h-4 fill-current" />
-            <span>ابدأ الامتحان الآن</span>
-            <ArrowLeft className="w-4 h-4" />
-          </button>
+          <div className="pt-2">
+            <button
+              id="home-start-exam-btn"
+              type="button"
+              onClick={() => onNavigate('exams')}
+              className="inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-white text-blue-700 hover:bg-blue-50 font-bold text-sm shadow-md transition-all active:scale-95 cursor-pointer"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              <span>
+                {nextExam?.userAttemptStatus === 'in_progress'
+                  ? t('action.resume_exam', 'استئناف الامتحان')
+                  : examsCompleted > 0
+                  ? 'الذهاب إلى الامتحانات'
+                  : t('action.start_exam', 'ابدأ الامتحان الآن')}
+              </span>
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+          </div>
         </div>
-
-        {/* Ambient Decorative Graphic */}
-        <div className="absolute -left-12 -bottom-12 w-64 h-64 bg-white/10 rounded-full blur-2xl pointer-events-none" />
       </div>
 
-      {/* Tawjihi 2009 Roadmap Section */}
-      <div className="rounded-3xl border border-slate-200/90 dark:border-slate-800/90 bg-white dark:bg-[#111625] p-6 shadow-xs space-y-4">
+      {/* Middle Analytical Row: Weekly Goal + Weekly Top 3 Podium */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Weekly Goal & Tawjihi Schedule Preview */}
+        <div className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111625] space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
+              <Target className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              <span>هدفك الأسبوعي للنقاط</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsEditingGoal((v) => !v)}
+              className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+            >
+              {isEditingGoal ? 'إغلاق' : 'تعديل الهدف'}
+            </button>
+          </div>
+
+          {isEditingGoal && (
+            <div className="flex items-center gap-1.5">
+              {[100, 200, 350, 500].map((targetVal) => (
+                <button
+                  key={targetVal}
+                  type="button"
+                  onClick={() => handleSaveWeeklyGoal(targetVal)}
+                  className={`flex-1 py-1.5 rounded-lg text-xs font-bold border cursor-pointer tabular-nums ${
+                    weeklyTarget === targetVal
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {targetVal}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs tabular-nums">
+              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                {weeklyPoints} / {weeklyTarget} نقطة هذا الأسبوع
+              </span>
+              <span className="font-bold text-blue-600 dark:text-blue-400">{weeklyProgressPct}%</span>
+            </div>
+            <div className="w-full h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-blue-600 transition-all"
+                style={{ width: `${weeklyProgressPct}%` }}
+              />
+            </div>
+          </div>
+
+          {/* Weakness Insight + Schedule Strip */}
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <button
+              type="button"
+              onClick={() => onNavigate('study-plan')}
+              className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-800 text-right hover:border-blue-400 transition-colors cursor-pointer"
+            >
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">أولوية المراجعة</div>
+              <div className="font-bold text-slate-900 dark:text-white mt-0.5 truncate">
+                {weaknesses[0]
+                  ? `${weaknesses[0].subjectName} (${weaknesses[0].accuracy}%)`
+                  : 'بنك الأخطاء والخطة الذكية'}
+              </div>
+            </button>
+
+            {nextScheduleExam && (
+              <button
+                type="button"
+                onClick={() => onNavigate('study-plan')}
+                className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-800 text-right hover:border-blue-400 transition-colors cursor-pointer"
+              >
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">موعد وزاري قادم</div>
+                <div className="font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                  {nextScheduleExam.subjectAr} ·{' '}
+                  {Math.max(0, Math.ceil((new Date(nextScheduleExam.dateIso).getTime() - Date.now()) / 86400000))}{' '}
+                  يوم
+                </div>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Weekly Top 3 + Nearby Competitors */}
+        <div className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111625] space-y-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
+              <Trophy className="w-4 h-4 text-amber-500" />
+              <span>متصدرو الأسبوع ({userBranch === 'all' ? 'الكل' : userBranch})</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('leaderboard')}
+              className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+            >
+              الترتيب الكامل
+            </button>
+          </div>
+
+          {topThreeWeekly.length === 0 ? (
+            <div className="py-8 text-center text-xs text-slate-400">
+              ابدأ بحل أول امتحان لتظهر نتائج المنافسة الأسبوعية هنا.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {(nearbyCompetitors.length > 0 ? nearbyCompetitors : topThreeWeekly).map((entry) => {
+                const isMe = entry.uid === profile?.uid;
+                return (
+                  <div
+                    key={entry.uid}
+                    className={`px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-3 text-xs ${
+                      isMe
+                        ? 'bg-blue-50/70 dark:bg-blue-950/30 border-blue-300 dark:border-blue-800'
+                        : 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200/70 dark:border-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="w-6 h-6 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-center font-bold text-[11px] tabular-nums shrink-0">
+                        #{entry.rank}
+                      </span>
+                      <span className="font-bold text-slate-900 dark:text-white truncate">
+                        {entry.displayName} {isMe ? '(أنت)' : ''}
+                      </span>
+                    </div>
+                    <span className="font-bold text-blue-600 dark:text-blue-400 tabular-nums shrink-0">
+                      {entry.points.toLocaleString()} نقطة
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => onNavigate('community')}
+              className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 hover:text-blue-600 font-semibold cursor-pointer"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>اسأل في المنتدى</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('challenges')}
+              className="inline-flex items-center gap-1.5 text-blue-600 dark:text-blue-400 font-bold hover:underline cursor-pointer"
+            >
+              <Swords className="w-3.5 h-3.5" />
+              <span>دوري المحافظات والتحديات</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Tawjihi 2009 Roadmap Section (Step 3 Interactive CTA wired to ChallengesView) */}
+      <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111625] p-6 space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Compass className="w-5 h-5 text-blue-600 dark:text-blue-400" />
@@ -234,8 +542,8 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
               خارطة طريق منصة Arixon لجيل 2009
             </h3>
           </div>
-          <span className="text-xs font-medium text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-900">
-            منظومة الامتحانات نشطة
+          <span className="text-xs font-medium text-blue-700 dark:text-blue-300">
+            منظومة متكاملة
           </span>
         </div>
 
@@ -254,7 +562,11 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
             </p>
           </div>
 
-          <div className="p-3.5 rounded-2xl bg-blue-50/50 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-800">
+          <button
+            type="button"
+            onClick={() => onNavigate('exams')}
+            className="p-3.5 rounded-2xl bg-blue-50/50 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-800 hover:border-blue-400 text-right transition-colors cursor-pointer"
+          >
             <div className="flex items-center gap-2 mb-1.5">
               <span className="flex items-center justify-center w-5 h-5 rounded-full bg-blue-600 text-white text-xs font-bold">
                 ✓
@@ -264,21 +576,29 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
               </span>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              بنك أسئلة الوزارة لجيل 2009، توقيت ذكي، تصحيح فوري برمجياً وشرح تفصيلي لكل مسألة.
+              بنك أسئلة الوزارة لجيل 2009، توقيت ذكي، تصحيح فوري وشرح تفصيلي لكل مسألة.
             </p>
-          </div>
+          </button>
 
-          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800">
-            <div className="flex items-center gap-2 mb-1.5">
-              <Calendar className="w-4 h-4 text-slate-400" />
-              <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                3. التحديات والمواجهات
-              </span>
+          <button
+            id="roadmap-step3-challenges-cta"
+            type="button"
+            onClick={() => onNavigate('challenges')}
+            className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 hover:border-blue-500 text-right transition-colors cursor-pointer group"
+          >
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <div className="flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <span className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400">
+                  3. التحديات والمواجهات
+                </span>
+              </div>
+              <ArrowLeft className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              منافسات مباشرة مع الأصدقاء، دوري أسبوعي لطلبة المحافظات، وشارات إنجاز للمتفوقين.
+              منافسات مباشرة مع الأصدقاء، دوري المحافظات، وشارات الإنجاز للمتفوقين.
             </p>
-          </div>
+          </button>
         </div>
       </div>
     </div>

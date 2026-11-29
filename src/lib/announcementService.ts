@@ -30,6 +30,10 @@ export async function fetchActiveAnnouncements(): Promise<Announcement[]> {
     snap.forEach((d) => {
       const data = d.data() as Announcement;
       const id = d.id;
+      const hay = `${data.title || ''} ${data.content || ''} ${data.createdAt || ''}`;
+      if (hay.includes('20 أكتوبر') || hay.includes('2026-10-20') || hay.includes('Oct 20')) {
+        return;
+      }
       // Filter out expired announcements
       if (data.expiresAt) {
         const expTime = new Date(data.expiresAt).getTime();

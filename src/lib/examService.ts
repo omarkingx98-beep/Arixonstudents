@@ -39,6 +39,12 @@ import {
   CHEMISTRY_EXAM_QUESTIONS,
 } from '../data/chemistryQuantumExamData';
 import {
+  LITERARY_BRANCH_EXAMS,
+  LITERARY_BRANCH_QUESTIONS_BY_EXAM,
+  getLiteraryBranchExamById,
+  getLiteraryBranchQuestionsByExam,
+} from '../data/literaryBranchExamsData';
+import {
   deletePendingSubmission,
   getActiveOfflineAttemptById,
   getActiveOfflineAttemptsForUser,
@@ -67,7 +73,8 @@ export async function seedFirstExamIfMissing(): Promise<void> {
 
     const needsPhysicsSeeding = !examSnap.exists() || 
       examSnap.data()?.durationMinutes !== 35 || 
-      examSnap.data()?.questionCount !== 20;
+      examSnap.data()?.questionCount !== 20 ||
+      examSnap.data()?.allowOffline !== true;
 
     if (needsPhysicsSeeding) {
       console.log('Seeding full 20-question Physics Exam into Firestore...');
@@ -94,12 +101,15 @@ export async function seedFirstExamIfMissing(): Promise<void> {
     // 2. Seed Arabic exam (Literary & Common branch)
     const litDocRef = doc(db, 'exams', LITERARY_EXAM_ID);
     const litSnap = await getDoc(litDocRef);
+    const litData = litSnap.exists() ? litSnap.data() : null;
 
     const needsLitSeeding = !litSnap.exists() || 
-      litSnap.data()?.questionCount !== 20;
+      litData?.questionCount !== 20 ||
+      litData?.totalPoints !== 100 ||
+      litData?.allowOffline !== true;
 
     if (needsLitSeeding) {
-      console.log('Seeding full 20-question Arabic Exam into Firestore...');
+      console.log('Seeding full 20-question Arabic Exam (100 points) into Firestore...');
       await setDoc(litDocRef, LITERARY_EXAM, { merge: true });
 
       for (const q of LITERARY_EXAM_QUESTIONS) {
@@ -129,7 +139,8 @@ export async function seedFirstExamIfMissing(): Promise<void> {
       islData?.totalPoints !== 20 ||
       islData?.subjectNameAr !== 'التربية الإسلامية' ||
       islData?.questionCount !== 20 ||
-      islData?.durationMinutes !== 35;
+      islData?.durationMinutes !== 35 ||
+      islData?.allowOffline !== true;
 
     if (needsIslSeeding) {
       console.log('Seeding full 20-question Islamic Studies Exam into Firestore...');
@@ -201,6 +212,53 @@ export async function seedFirstExamIfMissing(): Promise<void> {
           explanation: q.explanation,
           hint: q.hint || null,
         }, { merge: true });
+      }
+    }
+
+    // 5. Seed the 7 Literary & Common Tawjihi 2009 Exams
+    for (const litBranchExam of LITERARY_BRANCH_EXAMS) {
+      const ref = doc(db, 'exams', litBranchExam.id);
+      const snap = await getDoc(ref);
+      const existing = snap.exists() ? snap.data() : null;
+      const needsSeeding =
+        !snap.exists() ||
+        existing?.allowOffline !== true ||
+        existing?.totalPoints !== litBranchExam.totalPoints ||
+        existing?.questionCount !== litBranchExam.questionCount;
+
+      if (needsSeeding) {
+        await setDoc(ref, litBranchExam, { merge: true });
+        const qs = LITERARY_BRANCH_QUESTIONS_BY_EXAM[litBranchExam.id] || [];
+        for (const q of qs) {
+          const qRef = doc(db, 'exams', litBranchExam.id, 'questions', q.id);
+          await setDoc(
+            qRef,
+            {
+              id: q.id,
+              examId: litBranchExam.id,
+              order: q.order,
+              questionText: q.questionText,
+              options: q.options,
+              difficulty: q.difficulty,
+              source: q.source,
+              points: q.points,
+              questionType: q.questionType,
+              hint: q.hint || null,
+            },
+            { merge: true }
+          );
+          const keyRef = doc(db, 'exams', litBranchExam.id, 'answerKeys', q.id);
+          await setDoc(
+            keyRef,
+            {
+              id: q.id,
+              correctAnswer: q.correctAnswer,
+              explanation: q.explanation || '',
+              hint: q.hint || null,
+            },
+            { merge: true }
+          );
+        }
       }
     }
   } catch (error) {
@@ -332,6 +390,8 @@ export async function getExamsList(
         examObj.durationMinutes = 30;
         examObj.branch = 'مشترك';
       }
+      examObj.allowRetake = false;
+      examObj.allowOffline = examObj.allowOffline === false ? false : true;
 
       // Status check: do not show unpublished, draft, or archived exams to students
       const st = (examObj.status as string) || (examObj.published ? 'published' : 'draft');
@@ -513,6 +573,9 @@ export async function getExamsList(
     ensureOfficialExam(FIRST_EXAM);
     ensureOfficialExam(LITERARY_EXAM);
     ensureOfficialExam(CHEMISTRY_EXAM);
+    for (const litBranchExam of LITERARY_BRANCH_EXAMS) {
+      ensureOfficialExam(litBranchExam);
+    }
 
     // Enrich with pending or active offline attempts so status badges reflect offline work before sync completes
     if (currentUserId) {
@@ -539,8 +602,14 @@ export async function getExamsList(
       }
     }
 
-    // Sort by createdAt descending
-    exams.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    // Deterministic sort by createdAt descending, then branch, then id
+    exams.sort((a, b) => {
+      const timeDiff = new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      if (timeDiff !== 0) return timeDiff;
+      const branchCmp = String(a.branch || '').localeCompare(String(b.branch || ''), 'ar');
+      if (branchCmp !== 0) return branchCmp;
+      return a.id.localeCompare(b.id);
+    });
 
     return exams;
   } catch (error) {
@@ -601,6 +670,8 @@ export async function getExamById(examId: string): Promise<Exam | null> {
     if (examId === CHEMISTRY_EXAM_ID) {
       return CHEMISTRY_EXAM;
     }
+    const litExam = getLiteraryBranchExamById(examId);
+    if (litExam) return litExam;
     return null;
   } catch (error) {
     console.error('Error fetching exam by ID:', error);
@@ -621,6 +692,8 @@ export async function getExamById(examId: string): Promise<Exam | null> {
     if (examId === CHEMISTRY_EXAM_ID) {
       return CHEMISTRY_EXAM;
     }
+    const litExam = getLiteraryBranchExamById(examId);
+    if (litExam) return litExam;
     return null;
   }
 }
@@ -742,6 +815,22 @@ export async function getExamQuestions(examId: string): Promise<Question[]> {
       }));
     }
 
+    const litBranchQs = getLiteraryBranchQuestionsByExam(examId);
+    if (litBranchQs.length > 0) {
+      return litBranchQs.map(q => ({
+        id: q.id,
+        examId,
+        questionText: q.questionText,
+        options: q.options,
+        difficulty: q.difficulty,
+        source: q.source,
+        points: q.points,
+        order: q.order,
+        questionType: q.questionType,
+        hint: q.hint,
+      }));
+    }
+
     return [];
   } catch (error) {
     console.error('Error fetching exam questions:', error);
@@ -806,19 +895,34 @@ export async function getExamQuestions(examId: string): Promise<Question[]> {
         hint: q.hint,
       }));
     }
+    const litBranchQs = getLiteraryBranchQuestionsByExam(examId);
+    if (litBranchQs.length > 0) {
+      return litBranchQs.map(q => ({
+        id: q.id,
+        examId,
+        questionText: q.questionText,
+        options: q.options,
+        difficulty: q.difficulty,
+        source: q.source,
+        points: q.points,
+        order: q.order,
+        questionType: q.questionType,
+        hint: q.hint,
+      }));
+    }
     return [];
   }
 }
 
 /**
- * Start or resume an exam attempt for a user
- * Supports practice retakes with isRetake=true, auto-closes expired attempts
+ * Start or resume an exam attempt for a user.
+ * Strictly enforces ONE attempt per student per exam (no retakes allowed).
  */
 export async function startOrResumeAttempt(
   examId: string, 
   userId: string, 
   userDisplayName?: string,
-  isRetake = false
+  _isRetake = false
 ): Promise<{ attempt: ExamAttempt; questions: Question[]; isResumed: boolean }> {
   const exam = await getExamById(examId);
   if (!exam) {
@@ -841,19 +945,34 @@ export async function startOrResumeAttempt(
     const data = d.data() as ExamAttempt;
     if (data.status === 'in_progress') {
       inProgressAttempt = { ...data, id: d.id };
-    } else if (data.status === 'submitted') {
+    } else if (data.status === 'submitted' || data.status === 'submitted_pending') {
       if (!completedAttempt || new Date(data.submittedAt || 0) > new Date(completedAttempt.submittedAt || 0)) {
         completedAttempt = { ...data, id: d.id };
       }
     }
   });
 
+  // Also check pending offline submissions so a student cannot re-start a completed offline exam
+  if (!completedAttempt) {
+    const pendingList = await getPendingSubmissionsForUser(userId).catch(() => []);
+    const pendingForExam = pendingList.find((p) => p.examId === examId);
+    if (pendingForExam) {
+      completedAttempt = pendingForExam.provisionalAttempt;
+    }
+  }
+
+  // Strictly enforce 1-attempt-only: never start a new attempt if already submitted
+  if (completedAttempt) {
+    const questions = await getExamQuestions(examId);
+    return { attempt: completedAttempt, questions, isResumed: true };
+  }
+
   // If there is an active in_progress attempt, check whether time has expired
   if (inProgressAttempt) {
     const inProg = inProgressAttempt as ExamAttempt;
     const now = Date.now();
     const end = new Date(inProg.expectedEndAt).getTime();
-    if (now < end && !isRetake) {
+    if (now < end) {
       let cachedLastQ: number | undefined = typeof inProg.lastQuestionIndex === 'number' ? inProg.lastQuestionIndex : undefined;
       try {
         const rawIdx = localStorage.getItem(`arixon_attempt_last_q_${inProg.id}`);
@@ -872,21 +991,15 @@ export async function startOrResumeAttempt(
       try {
         const savedAns = await getSavedAnswersForAttempt(inProg.id);
         const autoSub = await submitExamAttempt(inProg.id, userId, savedAns);
-        completedAttempt = autoSub;
-        inProgressAttempt = null;
+        const questions = await getExamQuestions(examId);
+        return { attempt: autoSub, questions, isResumed: true };
       } catch (autoErr) {
         console.warn('[ExamService] Auto-submit expired attempt error:', autoErr);
       }
     }
   }
 
-  // If completed and not requesting a retake, return completed attempt
-  if (completedAttempt && !isRetake) {
-    const questions = await getExamQuestions(examId);
-    return { attempt: completedAttempt, questions, isResumed: true };
-  }
-
-  // Create new attempt (initial attempt or practice retake)
+  // Create initial attempt (single attempt only)
   const startedAt = new Date();
   const durationMs = (exam.durationMinutes || 20) * 60 * 1000;
   const expectedEndAt = new Date(startedAt.getTime() + durationMs);
@@ -909,7 +1022,7 @@ export async function startOrResumeAttempt(
     lastSavedAt: startedAt.toISOString(),
     lastQuestionIndex: 0,
     userDisplayName: userDisplayName || undefined,
-    isRetake: !!completedAttempt || isRetake,
+    isRetake: false,
   };
 
   const newAttempt: ExamAttempt = {
@@ -1171,32 +1284,93 @@ export async function getUserExamHistory(userId: string): Promise<ExamAttempt[]>
     };
   };
 
+  const collectLocalAttemptsForUser = (): ExamAttempt[] => {
+    const localList: ExamAttempt[] = [];
+    if (typeof window === 'undefined') return localList;
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key) continue;
+        if (key.startsWith('arixon_attempt_') && !key.startsWith('arixon_attempt_answers_') && !key.startsWith('arixon_attempt_last_q_')) {
+          const raw = localStorage.getItem(key);
+          if (!raw) continue;
+          const parsed = JSON.parse(raw) as ExamAttempt;
+          if (
+            parsed &&
+            parsed.userId === userId &&
+            (parsed.status === 'submitted' || parsed.status === 'submitted_pending' || (parsed.status as string) === 'completed')
+          ) {
+            localList.push(parsed);
+          }
+        }
+      }
+    } catch {}
+    return localList;
+  };
+
+  const deduplicateByExam = (items: ExamAttempt[]): ExamAttempt[] => {
+    const byExam = new Map<string, ExamAttempt>();
+    for (const att of items) {
+      const key = att.examId || att.id;
+      const existing = byExam.get(key);
+      if (!existing) {
+        byExam.set(key, att);
+        continue;
+      }
+      const attIsOfficial = att.status === 'submitted';
+      const exIsOfficial = existing.status === 'submitted';
+      if (attIsOfficial && !exIsOfficial) {
+        byExam.set(key, att);
+      } else if (attIsOfficial === exIsOfficial) {
+        const tA = new Date(att.submittedAt || att.startedAt || 0).getTime();
+        const tB = new Date(existing.submittedAt || existing.startedAt || 0).getTime();
+        if (tA >= tB) byExam.set(key, att);
+      }
+    }
+    const deduped = Array.from(byExam.values());
+    deduped.sort((a, b) => new Date(b.submittedAt || b.startedAt || 0).getTime() - new Date(a.submittedAt || a.startedAt || 0).getTime());
+    return deduped;
+  };
+
   try {
+    // Query solely by userId (single-field index, immune to missing composite index errors)
     const attemptsRef = collection(db, 'attempts');
-    const q = query(
-      attemptsRef,
-      where('userId', '==', userId),
-      where('status', 'in', ['submitted', 'submitted_pending'])
-    );
+    const q = query(attemptsRef, where('userId', '==', userId));
     const snap = await getDocs(q);
     const rawHistory: ExamAttempt[] = [];
     const seenIds = new Set<string>();
     snap.forEach((d) => {
-      seenIds.add(d.id);
-      rawHistory.push({ ...(d.data() as ExamAttempt), id: d.id });
+      const data = { ...(d.data() as ExamAttempt), id: d.id };
+      if (data.status === 'submitted' || data.status === 'submitted_pending' || (data.status as string) === 'completed') {
+        seenIds.add(d.id);
+        rawHistory.push(data);
+      }
     });
     for (const [id, att] of pendingMap.entries()) {
       if (!seenIds.has(id)) {
+        seenIds.add(id);
         rawHistory.push(att);
       }
     }
+    for (const localAtt of collectLocalAttemptsForUser()) {
+      if (!seenIds.has(localAtt.id)) {
+        seenIds.add(localAtt.id);
+        rawHistory.push(localAtt);
+      }
+    }
     const enriched = await Promise.all(rawHistory.map((att) => enrichAttemptForDisplay(att)));
-    enriched.sort((a, b) => new Date(b.submittedAt || b.startedAt).getTime() - new Date(a.submittedAt || a.startedAt).getTime());
-    return enriched;
+    return deduplicateByExam(enriched);
   } catch (error) {
     console.error('Error fetching exam history:', error);
-    const vals = await Promise.all(Array.from(pendingMap.values()).map((att) => enrichAttemptForDisplay(att)));
-    return vals;
+    const fallbackItems: ExamAttempt[] = [...Array.from(pendingMap.values())];
+    const seenIds = new Set(fallbackItems.map((a) => a.id));
+    for (const localAtt of collectLocalAttemptsForUser()) {
+      if (!seenIds.has(localAtt.id)) {
+        fallbackItems.push(localAtt);
+      }
+    }
+    const vals = await Promise.all(fallbackItems.map((att) => enrichAttemptForDisplay(att)));
+    return deduplicateByExam(vals);
   }
 }
 
@@ -1621,6 +1795,10 @@ function getBuiltInQuestionsForExam(examId: string): Question[] {
   if (examId === CHEMISTRY_EXAM_ID) {
     return CHEMISTRY_EXAM_QUESTIONS;
   }
+  const litQs = getLiteraryBranchQuestionsByExam(examId);
+  if (litQs.length > 0) {
+    return litQs;
+  }
   return [];
 }
 
@@ -1751,4 +1929,125 @@ export async function getAttemptReviews(attemptId: string, userId: string): Prom
     console.error('Error fetching reviews:', error);
     return [];
   }
+}
+
+export interface ServerLeaderboardResponse {
+  ok: boolean;
+  period: 'weekly' | 'monthly' | 'all';
+  branch: string;
+  entries: Array<{
+    uid: string;
+    displayName: string;
+    username: string;
+    photoURL?: string;
+    branch: string;
+    city: string;
+    points: number;
+    totalPoints: number;
+    examsCompleted: number;
+    streakDays: number;
+    rank: number;
+  }>;
+  leagueCities: Array<{
+    city: string;
+    rank: number;
+    totalPoints: number;
+    studentsCount: number;
+    avgPoints: number;
+    topStudentName: string;
+    topStudentPoints: number;
+  }>;
+}
+
+/**
+ * Fetch filtered leaderboard (weekly / monthly / all) & Governorates League from server API
+ */
+export async function fetchLeaderboardWithFilters(
+  period: 'weekly' | 'monthly' | 'all' = 'all',
+  branch: string = 'all'
+): Promise<ServerLeaderboardResponse> {
+  try {
+    const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
+    const params = new URLSearchParams({ action: 'leaderboard', period, branch });
+    const res = await fetch(`/api/exams/grade?${params.toString()}`, {
+      method: 'GET',
+      headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.ok) {
+        return data as ServerLeaderboardResponse;
+      }
+    }
+  } catch (err) {
+    console.warn('[LeaderboardService] Server API fallback triggered:', err);
+  }
+
+  // Client Firestore fallback using publicProfiles + users
+  try {
+    const pubSnap = await getDocs(collection(db, 'publicProfiles'));
+    const rawEntries: ServerLeaderboardResponse['entries'] = [];
+    pubSnap.forEach((d) => {
+      const data = d.data() as any;
+      const uBranch = data.branch || data.track || 'غير محدد';
+      if (branch !== 'all' && uBranch !== branch) return;
+      const pts = Number(data.totalPoints ?? data.points ?? 0);
+      if (pts <= 0) return;
+      rawEntries.push({
+        uid: d.id,
+        displayName: data.displayName || data.username || 'طالب أريكسون',
+        username: data.username || 'student',
+        photoURL: data.photoURL || data.avatar,
+        branch: uBranch,
+        city: data.city || 'أخرى',
+        points: pts,
+        totalPoints: pts,
+        examsCompleted: Number(data.examsCompleted || 0),
+        streakDays: Number(data.streakDays || 0),
+        rank: 0,
+      });
+    });
+
+    rawEntries.sort((a, b) => b.points - a.points || b.examsCompleted - a.examsCompleted);
+    rawEntries.forEach((e, idx) => {
+      e.rank = idx + 1;
+    });
+
+    const cityMap = new Map<string, { city: string; totalPoints: number; studentsCount: number; topStudentName: string; topStudentPoints: number }>();
+    for (const e of rawEntries) {
+      const cityKey = e.city && e.city !== 'أخرى' ? e.city : 'مدن أخرى';
+      const cur = cityMap.get(cityKey) || {
+        city: cityKey,
+        totalPoints: 0,
+        studentsCount: 0,
+        topStudentName: e.displayName,
+        topStudentPoints: e.points,
+      };
+      cur.totalPoints += e.points;
+      cur.studentsCount += 1;
+      if (e.points > cur.topStudentPoints) {
+        cur.topStudentPoints = e.points;
+        cur.topStudentName = e.displayName;
+      }
+      cityMap.set(cityKey, cur);
+    }
+
+    const leagueCities = Array.from(cityMap.values())
+      .map((c) => ({
+        ...c,
+        rank: 0,
+        avgPoints: c.studentsCount > 0 ? Math.round(c.totalPoints / c.studentsCount) : 0,
+      }))
+      .sort((a, b) => b.totalPoints - a.totalPoints)
+      .map((c, idx) => ({ ...c, rank: idx + 1 }));
+
+    return { ok: true, period, branch, entries: rawEntries, leagueCities };
+  } catch {
+    return { ok: true, period, branch, entries: [], leagueCities: [] };
+  }
+}
+
+export async function fetchGovernoratesLeague(branch: string = 'all') {
+  const res = await fetchLeaderboardWithFilters('all', branch);
+  return res.leagueCities;
 }

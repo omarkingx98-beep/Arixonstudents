@@ -464,7 +464,7 @@ export const ExamActiveView: React.FC<ExamActiveViewProps> = ({
                       className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-600 dark:text-amber-400 hover:text-amber-700 dark:hover:text-amber-300 transition-colors py-1 cursor-pointer"
                     >
                       <Lightbulb className="w-3.5 h-3.5 text-amber-500" />
-                      <span>عرض تلميح السؤال الفيزيائي</span>
+                      <span>عرض تلميح سؤال {exam.subjectNameAr || 'الاختبار'}</span>
                     </button>
                   ) : (
                     <div className="p-3.5 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/60 dark:border-amber-900/50 space-y-1">
@@ -509,7 +509,7 @@ export const ExamActiveView: React.FC<ExamActiveViewProps> = ({
                   >
                     <div className="flex items-center gap-3.5 flex-1 min-w-0">
                       {/* Option Letter Circle */}
-                      <span className={`w-8 h-8 rounded-xl font-bold text-sm flex items-center justify-center flex-shrink-0 transition-colors ${
+                      <span className={`w-8 h-8 rounded-xl font-arabic-badge font-bold text-sm flex items-center justify-center flex-shrink-0 transition-colors ${
                         isSelected
                           ? 'bg-blue-600 text-white'
                           : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'

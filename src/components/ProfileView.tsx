@@ -341,7 +341,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   <div className="space-y-1">
                     <div className="flex items-center gap-2">
                       <span className="text-xs font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 rounded-md">
-                        {att.examSubject || 'فيزياء'}
+                        {att.examSubject || 'امتحان عام'}
                       </span>
                       <span className="text-xs text-slate-400 flex items-center gap-1">
                         <Calendar className="w-3 h-3" />
@@ -403,7 +403,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               لم تقدم أي امتحانات بعد
             </p>
             <p className="text-xs text-slate-400">
-              ابدأ الآن بأول امتحان تنافسي في الفيزياء لقياس فهمك لمفهومي الزخم الخطي والدفع وتجميع أولى نقاطك!
+              {profile?.branch === 'أدبي'
+                ? 'ابدأ الآن بأول امتحان في مسارك الأدبي لقياس مستواك وتجميع أولى نقاطك في لوحة الشرف!'
+                : 'ابدأ الآن بأول امتحان تنافسي في مسارك العلمي لقياس مستواك وتجميع أولى نقاطك!'}
             </p>
           </div>
         )}

@@ -1,6 +1,7 @@
 import { gradeAndSubmitExam } from '../_lib/examGrader.js';
 import { verifyFirebaseBearerToken } from '../_lib/authVerify.js';
 import { handleOfflinePackageRequest } from '../_lib/offlinePackage.js';
+import { handleLeaderboardRequest, handleDuelAction } from '../_lib/leaderboardLeague.js';
 
 export const config = {
   maxDuration: 60,
@@ -8,7 +9,8 @@ export const config = {
 
 /**
  * Vercel Serverless Function: /api/exams/grade
- * Also serves /api/exams/offline-package via rewrite (?action=offline-package)
+ * Also serves /api/exams/offline-package (?action=offline-package),
+ * leaderboard/league (?action=leaderboard), and 1v1 duels (?action=duel)
  * to keep Vercel Hobby deployment within the 12-function limit.
  */
 export default async function handler(req: any, res: any) {
@@ -58,6 +60,33 @@ export default async function handler(req: any, res: any) {
       idToken: rawToken,
     });
     return res.status(pkgRes.status).json(pkgRes.body);
+  }
+
+  if (action === 'leaderboard') {
+    const period = String(req.query?.period || body?.period || 'all');
+    const branch = String(req.query?.branch || body?.branch || 'all');
+    const lbRes = await handleLeaderboardRequest({
+      period,
+      branch,
+      authUser,
+      idToken: rawToken,
+    });
+    return res.status(lbRes.status).json(lbRes.body);
+  }
+
+  if (action === 'duel') {
+    const duelRes = await handleDuelAction({
+      subAction: String(body?.subAction || req.query?.subAction || ''),
+      duelId: body?.duelId,
+      opponentUid: body?.opponentUid,
+      opponentName: body?.opponentName,
+      examId: body?.examId,
+      examTitle: body?.examTitle,
+      score: body?.score,
+      authUser,
+      idToken: rawToken,
+    });
+    return res.status(duelRes.status).json(duelRes.body);
   }
 
   if (req.method !== 'POST') {

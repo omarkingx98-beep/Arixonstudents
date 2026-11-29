@@ -17,6 +17,7 @@ export const LITERARY_EXAM: Exam & { branch: string } = {
   status: 'available',
   published: true,
   allowRetake: false,
+  allowOffline: true,
   branch: 'مشترك', // المشترك يشمل الأدبي والعلمي
   createdAt: '2025-09-02T08:00:00.000Z',
   updatedAt: new Date().toISOString(),
@@ -35,7 +36,7 @@ export const LITERARY_EXAM_QUESTIONS: Question[] = [
       'البيان والتفصيل',
       'السببية والتعليل'
     ],
-    points: 7,
+    points: 5,
     difficulty: 'easy',
     source: 'امتحان الثانوية العامة الوزاري - مهارات اتصال',
     questionType: 'multiple_choice'
@@ -53,7 +54,7 @@ export const LITERARY_EXAM_QUESTIONS: Question[] = [
       'مفعول به منصوب',
       'حال منصوبة'
     ],
-    points: 7,
+    points: 5,
     difficulty: 'medium',
     source: 'قواعد التوجيهي الوزاري 2009',
     questionType: 'multiple_choice'
@@ -71,7 +72,7 @@ export const LITERARY_EXAM_QUESTIONS: Question[] = [
       'سَماحة',
       'تَسْريح'
     ],
-    points: 6,
+    points: 5,
     difficulty: 'easy',
     source: 'أسئلة الصرف الوزارية',
     questionType: 'multiple_choice'
@@ -89,7 +90,7 @@ export const LITERARY_EXAM_QUESTIONS: Question[] = [
       'بدل بعض من كل',
       'بدل تفصيل'
     ],
-    points: 7,
+    points: 5,
     difficulty: 'medium',
     source: 'قواعد التوجيهي - التوابع',
     questionType: 'multiple_choice'
@@ -107,7 +108,7 @@ export const LITERARY_EXAM_QUESTIONS: Question[] = [
       'البسيط',
       'الطويل'
     ],
-    points: 7,
+    points: 5,
     difficulty: 'medium',
     source: 'العروض والقافية - التوجيهي الوزاري',
     questionType: 'multiple_choice'
@@ -125,7 +126,7 @@ export const LITERARY_EXAM_QUESTIONS: Question[] = [
       'سبحانَ اللهِ ما هذا الجمال!',
       'يا لكَ من شجاع!'
     ],
-    points: 7,
+    points: 5,
     difficulty: 'easy',
     source: 'قواعد التوجيهي - أسلوب التعجب',
     questionType: 'multiple_choice'
@@ -143,7 +144,7 @@ export const LITERARY_EXAM_QUESTIONS: Question[] = [
       'مُباع',
       'مَباع'
     ],
-    points: 7,
+    points: 5,
     difficulty: 'medium',
     source: 'الصرف الوزاري - اسم الفاعل والمفعول',
     questionType: 'multiple_choice'
@@ -161,7 +162,7 @@ export const LITERARY_EXAM_QUESTIONS: Question[] = [
       'الكسر (القدسِ)',
       'السكون (القدسْ)'
     ],
-    points: 6,
+    points: 5,
     difficulty: 'easy',
     source: 'قواعد النحو الوزارية',
     questionType: 'multiple_choice'
@@ -179,7 +180,7 @@ export const LITERARY_EXAM_QUESTIONS: Question[] = [
       'جناس تام',
       'سجع'
     ],
-    points: 7,
+    points: 5,
     difficulty: 'medium',
     source: 'البلاغة العربية والنقد الأدبي',
     questionType: 'multiple_choice'
@@ -197,7 +198,7 @@ export const LITERARY_EXAM_QUESTIONS: Question[] = [
       'غير ثلاثي سُبقت ألفه بياء',
       'اسم أعجمي زائد على ثلاثة أحرف'
     ],
-    points: 6,
+    points: 5,
     difficulty: 'easy',
     source: 'الإملاء والترقيم الوزاري',
     questionType: 'multiple_choice'
@@ -215,7 +216,7 @@ export const LITERARY_EXAM_QUESTIONS: Question[] = [
       'فعل مضارع مرفوع وعلامة رفعه الضمة المقدرة',
       'فعل أمر مبني على السكون'
     ],
-    points: 7,
+    points: 5,
     difficulty: 'easy',
     source: 'قواعد النحو الوزارية 2009',
     questionType: 'multiple_choice'
@@ -233,7 +234,7 @@ export const LITERARY_EXAM_QUESTIONS: Question[] = [
       'نكرة غير مقصودة',
       'علم مفرد'
     ],
-    points: 7,
+    points: 5,
     difficulty: 'medium',
     source: 'النحو والصرف - أسلوب النداء',
     questionType: 'multiple_choice'
@@ -251,7 +252,7 @@ export const LITERARY_EXAM_QUESTIONS: Question[] = [
       'انْتَصَرَ',
       'ابْتَسَمَ'
     ],
-    points: 7,
+    points: 5,
     difficulty: 'hard',
     source: 'الصرف - الإبدال والإعلال',
     questionType: 'multiple_choice'
@@ -269,7 +270,7 @@ export const LITERARY_EXAM_QUESTIONS: Question[] = [
       'فِعْ',
       'عِفْ'
     ],
-    points: 6,
+    points: 5,
     difficulty: 'medium',
     source: 'الميزان الصرفي الوزاري',
     questionType: 'multiple_choice'

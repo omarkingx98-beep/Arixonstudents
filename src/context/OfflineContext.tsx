@@ -159,6 +159,14 @@ export const OfflineProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setLastSyncNotification(null);
   }, []);
 
+  useEffect(() => {
+    if (!lastSyncNotification) return;
+    const timer = setTimeout(() => {
+      setLastSyncNotification(null);
+    }, 6000);
+    return () => clearTimeout(timer);
+  }, [lastSyncNotification]);
+
   const clearSyncError = useCallback(() => {
     setLastSyncError(null);
   }, []);
@@ -273,13 +281,16 @@ export const OfflineProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }
         } catch {}
 
+        const totalQ = Number(gradedAttempt.questionCount || gradedAttempt.reviews?.length || 0);
+        const correctQ = Number(gradedAttempt.correctCount ?? gradedAttempt.correctAnswers ?? 0);
+        const titleLabel = gradedAttempt.examTitle || attempt.examTitle || 'الامتحان';
         const notif: SyncSuccessNotification = {
           attemptId: attempt.id,
           examId: gradedAttempt.examId || attempt.examId,
-          examTitle: gradedAttempt.examTitle || attempt.examTitle || '',
+          examTitle: titleLabel,
           score: finalScore,
           pointsAwarded: ptsAwarded,
-          message: `تمت المزامنة: نتيجتك النهائية ${finalScore}% (${gradedAttempt.correctCount ?? gradedAttempt.correctAnswers ?? 0} صحيحة)${ptsAwarded > 0 ? ` والنقاط +${ptsAwarded}` : ''}`,
+          message: `تمت مزامنة «${titleLabel}»: النتيجة النهائية ${finalScore}% (${correctQ}${totalQ ? `/${totalQ}` : ''} صحيحة)${ptsAwarded > 0 ? ` • +${ptsAwarded} نقطة` : ''}`,
           syncedAt: Date.now(),
           attempt: gradedAttempt,
         };
@@ -465,13 +476,16 @@ export const OfflineProvider: React.FC<{ children: React.ReactNode }> = ({ child
               } catch {}
 
               if (json.code !== 'ALREADY_SUBMITTED') {
+                const totalQ = Number(gradedAttempt.questionCount || json.reviews?.length || 0);
+                const correctQ = Number(gradedAttempt.correctCount ?? gradedAttempt.correctAnswers ?? 0);
+                const titleLabel = item.examTitle || gradedAttempt.examTitle || 'الامتحان';
                 latestNotif = {
                   attemptId: item.id,
                   examId: item.examId,
-                  examTitle: item.examTitle,
+                  examTitle: titleLabel,
                   score: finalScore,
                   pointsAwarded: ptsAwarded,
-                  message: `تمت المزامنة: نتيجتك النهائية ${finalScore}% والنقاط +${ptsAwarded}`,
+                  message: `تمت مزامنة «${titleLabel}»: النتيجة النهائية ${finalScore}% (${correctQ}${totalQ ? `/${totalQ}` : ''} صحيحة)${ptsAwarded > 0 ? ` • +${ptsAwarded} نقطة` : ''}`,
                   syncedAt: Date.now(),
                   attempt: {
                     ...gradedAttempt,

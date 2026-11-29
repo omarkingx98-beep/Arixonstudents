@@ -59,3 +59,9 @@
   animation: marquee 30s linear infinite;
 }
 
+.font-arabic-badge {
+  font-family: 'Noto Sans Arabic', 'Cairo', system-ui, sans-serif;
+  font-feature-settings: "kern" 1, "liga" 1;
+}
+
+

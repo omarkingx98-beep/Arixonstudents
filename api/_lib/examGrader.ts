@@ -3,16 +3,21 @@ import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { firebaseAppConfig } from './config.js';
 import { 
   FIRST_EXAM_ID, 
+  FIRST_EXAM,
   FIRST_EXAM_QUESTIONS, 
   LITERARY_EXAM_ID, 
+  LITERARY_EXAM,
   LITERARY_EXAM_QUESTIONS, 
   ISLAMIC_EXAM_ID,
+  ISLAMIC_EXAM,
   ISLAMIC_EXAM_QUESTIONS,
   CHEMISTRY_EXAM_ID,
   CHEMISTRY_EXAM,
   CHEMISTRY_EXAM_QUESTIONS,
   SURAH_YUSUF_EXAM_ID,
   SURAH_YUSUF_CORRECT_KEYS,
+  LITERARY_BRANCH_EXAMS,
+  LITERARY_BRANCH_QUESTIONS_BY_EXAM,
   type QuestionWithKey 
 } from './examData.js';
 import { getRestDoc, getRestCollection, patchRestDoc, queryRestByField } from './firestoreRest.js';
@@ -174,7 +179,7 @@ export function parseCorrectAnswerIndex(rawCorrect: any, options: string[] = [])
   return null;
 }
 
-export type ResolvedKeySource = 'answerKeys' | 'questions' | 'yusufOverride' | 'chemistryBuiltin' | 'missing';
+export type ResolvedKeySource = 'answerKeys' | 'questions' | 'yusufOverride' | 'physicsOverride' | 'chemistryBuiltin' | 'missing';
 
 export function hasCorruptChemistryReviews(examId: string, reviews: any): boolean {
   if (examId !== CHEMISTRY_EXAM_ID || !Array.isArray(reviews) || reviews.length === 0) {
@@ -207,6 +212,36 @@ export function resolveQuestionAnswerKey(params: {
     ? CHEMISTRY_EXAM_QUESTIONS.find((q) => q.id === questionId)
     : undefined;
 
+  // Authoritative canonical override for Physics Q13 (P2:P1 = 1:3) even if Firestore has stale key
+  if (
+    (examId === FIRST_EXAM_ID || examId === 'exam_physics_tw2009_01') &&
+    (questionId === 'q13' || Number(qData?.order) === 13)
+  ) {
+    const oneToThreeIdx = options.findIndex((o) => String(o).replace(/\s+/g, '') === '1:3');
+    const canonicalIdx = oneToThreeIdx !== -1 ? oneToThreeIdx : 2;
+    return {
+      rawKey: canonicalIdx,
+      index: canonicalIdx,
+      optionId: `opt_${canonicalIdx}`,
+      sourceUsed: 'physicsOverride',
+      fallbackUsed: false,
+    };
+  }
+
+  // Authoritative canonical override for Surah Yusuf (fixes Q1 key=1 even if Firestore answerKeys/questions has stale 2)
+  if (yusufOverride !== undefined) {
+    const idx = parseCorrectAnswerIndex(yusufOverride.correctAnswer, options);
+    if (idx !== null) {
+      return {
+        rawKey: yusufOverride.correctAnswer,
+        index: idx,
+        optionId: `opt_${idx}`,
+        sourceUsed: 'yusufOverride',
+        fallbackUsed: false,
+      };
+    }
+  }
+
   if (keyData && keyData.correctAnswer !== undefined && keyData.correctAnswer !== null) {
     const idx = parseCorrectAnswerIndex(keyData.correctAnswer, options);
     if (idx !== null) {
@@ -228,19 +263,6 @@ export function resolveQuestionAnswerKey(params: {
         index: idx,
         optionId: `opt_${idx}`,
         sourceUsed: 'questions',
-        fallbackUsed: true,
-      };
-    }
-  }
-
-  if (yusufOverride !== undefined) {
-    const idx = parseCorrectAnswerIndex(yusufOverride.correctAnswer, options);
-    if (idx !== null) {
-      return {
-        rawKey: yusufOverride.correctAnswer,
-        index: idx,
-        optionId: `opt_${idx}`,
-        sourceUsed: 'yusufOverride',
         fallbackUsed: true,
       };
     }
@@ -567,8 +589,13 @@ export async function gradeAndSubmitExam(params: {
         examMeta = await getRestDoc(`exams/${examId}`, params.idToken);
       } catch {}
     }
-    if (!examMeta && examId === CHEMISTRY_EXAM_ID) {
-      examMeta = { ...CHEMISTRY_EXAM };
+    const builtinLiteraryExam = LITERARY_BRANCH_EXAMS.find((e) => e.id === examId);
+    if (!examMeta) {
+      if (examId === CHEMISTRY_EXAM_ID) examMeta = { ...CHEMISTRY_EXAM };
+      else if (examId === FIRST_EXAM_ID) examMeta = { ...FIRST_EXAM };
+      else if (examId === LITERARY_EXAM_ID) examMeta = { ...LITERARY_EXAM };
+      else if (examId === ISLAMIC_EXAM_ID) examMeta = { ...ISLAMIC_EXAM };
+      else if (builtinLiteraryExam) examMeta = { ...builtinLiteraryExam };
     }
     if (examId === CHEMISTRY_EXAM_ID && Number(examMeta?.version || 1) < Number(CHEMISTRY_EXAM.version || 2)) {
       examMeta = { ...(examMeta || {}), ...CHEMISTRY_EXAM, version: CHEMISTRY_EXAM.version };
@@ -631,7 +658,7 @@ export async function gradeAndSubmitExam(params: {
               options: qData.options || [],
               difficulty: qData.difficulty || 'medium',
               source: qData.source || 'أريكسون',
-              points: qData.points || 5,
+              points: examId === LITERARY_EXAM_ID ? 5 : (qData.points || 5),
               questionType: qData.questionType || 'multiple_choice',
               correctAnswer: resolved.index,
               explanation: expl,
@@ -699,7 +726,7 @@ export async function gradeAndSubmitExam(params: {
               options: qData.options || [],
               difficulty: qData.difficulty || 'medium',
               source: qData.source || 'أريكسون',
-              points: qData.points || 5,
+              points: examId === LITERARY_EXAM_ID ? 5 : (qData.points || 5),
               questionType: qData.questionType || 'multiple_choice',
               correctAnswer: resolved.index,
               explanation: expl,
@@ -724,8 +751,9 @@ export async function gradeAndSubmitExam(params: {
   const isMinisterialArabic = examId === LITERARY_EXAM_ID || examId === 'exam_arabic_tw2009_01';
   const isMinisterialIslamic = examId === ISLAMIC_EXAM_ID || examId === 'exam_islamic_tw2009_01';
   const isBuiltInChemistry = examId === CHEMISTRY_EXAM_ID;
+  const literaryBranchBank = LITERARY_BRANCH_QUESTIONS_BY_EXAM[examId];
 
-  if (questionsWithKeys.length === 0 && (isMinisterialPhysics || isMinisterialArabic || isMinisterialIslamic || isBuiltInChemistry)) {
+  if (questionsWithKeys.length === 0 && (isMinisterialPhysics || isMinisterialArabic || isMinisterialIslamic || isBuiltInChemistry || Boolean(literaryBranchBank))) {
     if (isMinisterialPhysics) {
       questionsWithKeys = FIRST_EXAM_QUESTIONS;
     } else if (isMinisterialArabic) {
@@ -734,6 +762,8 @@ export async function gradeAndSubmitExam(params: {
       questionsWithKeys = ISLAMIC_EXAM_QUESTIONS;
     } else if (isBuiltInChemistry) {
       questionsWithKeys = CHEMISTRY_EXAM_QUESTIONS;
+    } else if (literaryBranchBank) {
+      questionsWithKeys = literaryBranchBank;
     }
   }
 
@@ -835,15 +865,7 @@ export async function gradeAndSubmitExam(params: {
     }
 
     const isUnanswered = studentOptionId === null;
-    let isCorrect = !isUnanswered && studentOptionId === correctOptionId;
-
-    // Special tolerance for Arabic RTL ratio ambiguity on q13 in physics (1:3 vs 3:1)
-    if (!isCorrect && !isUnanswered && (q.id === 'q13' || q.questionText?.includes('K1 = 9K2') || q.questionText?.includes('تسعة أمثال'))) {
-      if ((studentOptionId === 'opt_2' || studentOptionId === 'opt_3') &&
-          (correctOptionId === 'opt_2' || correctOptionId === 'opt_3')) {
-        isCorrect = true;
-      }
-    }
+    const isCorrect = !isUnanswered && studentOptionId === correctOptionId;
 
     if (isCorrect) {
       correctCount++;
@@ -1045,6 +1067,18 @@ export async function gradeAndSubmitExam(params: {
             const deltaWrong = (forceRegrade || wasPreviouslySubmittedAndCredited) ? (wrongCount - prevWrong) : wrongCount;
             const examsIncrement = !alreadyInCompletedList && !hasPriorSubmittedDoc ? 1 : 0;
 
+            // Compute daily streak update
+            const todayStr = nowIso.slice(0, 10);
+            const yesterdayStr = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+            const prevStreakDate = typeof uData.lastStreakDate === 'string' ? uData.lastStreakDate : '';
+            const prevStreak = Number(uData.streakDays || 0);
+            const nextStreakDays =
+              prevStreakDate === todayStr
+                ? Math.max(1, prevStreak)
+                : prevStreakDate === yesterdayStr
+                  ? prevStreak + 1
+                  : 1;
+
             transaction.update(userRef, {
               totalPoints: Math.max(0, currentTotal + deltaPoints),
               weeklyPoints: Math.max(0, (uData.weeklyPoints || 0) + deltaPoints),
@@ -1052,6 +1086,8 @@ export async function gradeAndSubmitExam(params: {
               examsCompleted: Math.max(examsIncrement, currentExams + examsIncrement),
               correctAnswers: Math.max(0, currentCorrect + deltaCorrect),
               wrongAnswers: Math.max(0, currentWrong + deltaWrong),
+              streakDays: nextStreakDays,
+              lastStreakDate: todayStr,
               completedExamIds: FieldValue.arrayUnion(examId),
               updatedAt: nowIso,
               lastActiveAt: nowIso,
@@ -1079,6 +1115,25 @@ export async function gradeAndSubmitExam(params: {
         'WRITE_TRANSACTION'
       );
       writeSucceeded = true;
+
+      // Best-effort result notification in notifications collection (Bug #20)
+      if (isFirstCompletion && db) {
+        try {
+          const notifId = `notif_res_${attemptId}`;
+          await db.collection('notifications').doc(notifId).set({
+            id: notifId,
+            recipientId: userId,
+            senderId: userId,
+            senderName: 'نظام التصحيح الرسمي',
+            type: 'exam_result',
+            title: `تم اعتماد نتيجة: ${updatedAttempt.examTitle || 'الامتحان'}`,
+            message: `حصلت على ${scorePercent}% (${correctCount}/${totalQuestions}) وأُضيف +${pointsAwarded} نقطة إلى رصيدك.`,
+            read: false,
+            createdAt: nowIso,
+            metadata: { examId, attemptId, score: scorePercent, pointsAwarded },
+          }, { merge: true });
+        } catch {}
+      }
     } catch (writeErr: any) {
       console.warn(`[ExamGrader] Firestore transaction warning at ${currentStep}:`, writeErr?.message);
     }
@@ -1142,6 +1197,17 @@ export async function gradeAndSubmitExam(params: {
               const nextWrong = Math.max(0, Number(uData.wrongAnswers || 0) + wrongCount);
               const nextCompleted = [...completedList, examId];
 
+              const todayStr = nowIso.slice(0, 10);
+              const yesterdayStr = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+              const prevStreakDate = typeof uData.lastStreakDate === 'string' ? uData.lastStreakDate : '';
+              const prevStreak = Number(uData.streakDays || 0);
+              const nextStreakDays =
+                prevStreakDate === todayStr
+                  ? Math.max(1, prevStreak)
+                  : prevStreakDate === yesterdayStr
+                    ? prevStreak + 1
+                    : 1;
+
               const userPatchOk = await patchRestDoc(`users/${userId}`, {
                 totalPoints: nextTotal,
                 weeklyPoints: nextWeekly,
@@ -1149,6 +1215,8 @@ export async function gradeAndSubmitExam(params: {
                 examsCompleted: nextExams,
                 correctAnswers: nextCorrect,
                 wrongAnswers: nextWrong,
+                streakDays: nextStreakDays,
+                lastStreakDate: todayStr,
                 completedExamIds: nextCompleted,
                 updatedAt: nowIso,
                 lastActiveAt: nowIso,
@@ -1171,6 +1239,17 @@ export async function gradeAndSubmitExam(params: {
                 pointsAwarded = ptsAdd;
                 updatedAttempt.pointsEarned = ptsAdd;
                 isFirstCompletion = true;
+                await patchRestDoc(`notifications/notif_res_${attemptId}`, {
+                  id: `notif_res_${attemptId}`,
+                  recipientId: userId,
+                  senderId: userId,
+                  senderName: 'نظام التصحيح الرسمي',
+                  type: 'exam_result',
+                  title: `تم اعتماد نتيجة: ${updatedAttempt.examTitle || 'الامتحان'}`,
+                  message: `حصلت على ${scorePercent}% (${correctCount}/${totalQuestions}) وأُضيف +${ptsAdd} نقطة إلى رصيدك.`,
+                  read: false,
+                  createdAt: nowIso,
+                }, params.idToken).catch(() => false);
               }
             } else {
               profileSyncSucceeded = true;

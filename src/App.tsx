@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
+import { LanguageProvider } from './context/LanguageContext';
 import { AdminProvider, useAdmin } from './context/AdminContext';
 import { ActiveExamProvider, useActiveExam } from './context/ActiveExamContext';
 import { OfflineProvider, useOffline } from './context/OfflineContext';
@@ -18,6 +19,9 @@ import { Header } from './components/Header';
 import { BottomNavigation } from './components/Navigation';
 import { HomeDashboard } from './components/HomeDashboard';
 import { ExamsView } from './components/ExamsView';
+import { CommunityForumView } from './components/CommunityForumView';
+import { ChallengesView } from './components/ChallengesView';
+import { StudyPlanView } from './components/StudyPlanView';
 import { LeaderboardView } from './components/LeaderboardView';
 import { ProfileView } from './components/ProfileView';
 import { SettingsModal } from './components/SettingsModal';
@@ -46,7 +50,7 @@ import type { NavigationTab, ExamAttempt, AppNotification, BroadcastNotification
 function MainAppShell() {
   const { status, error, profile, refreshProfile, signOut } = useAuth();
   const { isAdmin, isCheckingAdmin } = useAdmin();
-  const { guardNavigation } = useActiveExam();
+  const { isExamActive, guardNavigation } = useActiveExam();
   const {
     isOnline,
     pendingSubmissions,
@@ -57,6 +61,7 @@ function MainAppShell() {
   } = useOffline();
   const [currentTab, setCurrentTab] = useState<NavigationTab>('home');
   const [examsResetSignal, setExamsResetSignal] = useState<number>(0);
+  const [toastNotice, setToastNotice] = useState<string | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [settingsInitialSubView, setSettingsInitialSubView] = useState<'main' | 'security'>('main');
   const [isTutorialOpen, setIsTutorialOpen] = useState(false);
@@ -188,12 +193,12 @@ function MainAppShell() {
     try {
       const targetExam = await getExamById(examId);
       if (!targetExam || targetExam.status === 'unpublished' || targetExam.status === 'archived' || !targetExam.published) {
-        alert('الامتحان غير متاح حالياً.');
+        setToastNotice('الامتحان غير متاح حالياً.');
         return;
       }
       setCurrentTab('exams');
     } catch {
-      alert('الامتحان غير متاح حالياً.');
+      setToastNotice('الامتحان غير متاح حالياً.');
     }
   };
 
@@ -449,32 +454,50 @@ function MainAppShell() {
   // 6. Authenticated with full student profile loaded
   return (
     <div className="min-h-screen bg-white dark:bg-[#090d16] text-slate-900 dark:text-slate-100 transition-colors duration-200 selection:bg-blue-600 selection:text-white flex flex-col">
-      {/* Top Header */}
-      <Header 
-        currentTab={currentTab} 
-        onTabChange={guardedNavigate} 
-        onOpenSettings={guardedOpenSettings}
-        onOpenTutorial={() => guardNavigation(() => setIsTutorialOpen(true))}
-        onOpenAdmin={guardedOpenAdmin}
-        onOpenNotifications={handleOpenNotifications}
-        onOpenUserSearch={() => guardNavigation(() => setIsUserSearchOpen(true))}
-        onOpenSideMenu={guardedOpenSideMenu}
-        unreadNotificationsCount={totalUnreadCount}
-      />
+      {/* Top Header (hidden during active exam for zero-distraction layout) */}
+      {!isExamActive && (
+        <Header 
+          currentTab={currentTab} 
+          onTabChange={guardedNavigate} 
+          onOpenSettings={guardedOpenSettings}
+          onOpenTutorial={() => guardNavigation(() => setIsTutorialOpen(true))}
+          onOpenAdmin={guardedOpenAdmin}
+          onOpenNotifications={handleOpenNotifications}
+          onOpenUserSearch={() => guardNavigation(() => setIsUserSearchOpen(true))}
+          onOpenSideMenu={guardedOpenSideMenu}
+          unreadNotificationsCount={totalUnreadCount}
+        />
+      )}
 
-      {/* E1: Side Menu ☰ Drawer */}
-      <SideMenuDrawer
-        isOpen={isSideMenuOpen}
-        onClose={() => setIsSideMenuOpen(false)}
-        onNavigate={guardedNavigate}
-        onOpenTutorial={() => guardNavigation(() => setIsTutorialOpen(true))}
-        onOpenUserSearch={() => guardNavigation(() => setIsUserSearchOpen(true))}
-        onOpenSettings={guardedOpenSettings}
-        onOpenAdmin={guardedOpenAdmin}
-      />
+      {/* E1: Side Menu Drawer */}
+      {!isExamActive && (
+        <SideMenuDrawer
+          isOpen={isSideMenuOpen}
+          onClose={() => setIsSideMenuOpen(false)}
+          onNavigate={guardedNavigate}
+          onOpenTutorial={() => guardNavigation(() => setIsTutorialOpen(true))}
+          onOpenUserSearch={() => guardNavigation(() => setIsUserSearchOpen(true))}
+          onOpenSettings={guardedOpenSettings}
+          onOpenAdmin={guardedOpenAdmin}
+        />
+      )}
 
-      {/* Ticker Announcements bar immediately below Header (C2) */}
-      <AnnouncementTicker />
+      {/* Ticker Announcements bar immediately below Header */}
+      {!isExamActive && <AnnouncementTicker onNavigate={guardedNavigate} />}
+
+      {toastNotice && (
+        <div className="bg-amber-50 dark:bg-amber-950/60 border-b border-amber-200 dark:border-amber-800 px-4 py-2 text-xs font-bold text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2">
+          <span>{toastNotice}</span>
+          <button
+            type="button"
+            onClick={() => setToastNotice(null)}
+            className="p-1 rounded hover:bg-black/5 cursor-pointer"
+            aria-label="إغلاق"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Offline Status Banner */}
       {!isOnline && (
@@ -568,6 +591,9 @@ function MainAppShell() {
             }}
           />
         )}
+        {currentTab === 'community' && <CommunityForumView />}
+        {currentTab === 'challenges' && <ChallengesView onNavigate={guardedNavigate} />}
+        {currentTab === 'study-plan' && <StudyPlanView />}
         {currentTab === 'leaderboard' && (
           <LeaderboardView onSelectUser={(uid) => setInspectedUserId(uid)} />
         )}
@@ -586,11 +612,13 @@ function MainAppShell() {
         )}
       </main>
 
-      {/* Bottom Navigation for Mobile */}
-      <BottomNavigation 
-        currentTab={currentTab} 
-        onTabChange={guardedNavigate} 
-      />
+      {/* Bottom Navigation for Mobile (hidden during active exam) */}
+      {!isExamActive && (
+        <BottomNavigation 
+          currentTab={currentTab} 
+          onTabChange={guardedNavigate} 
+        />
+      )}
 
       {/* Global Settings Modal */}
       {isSettingsOpen && (
@@ -673,16 +701,18 @@ function MainAppShell() {
 
 export default function App() {
   return (
-    <ThemeProvider>
-      <AuthProvider>
-        <OfflineProvider>
-          <AdminProvider>
-            <ActiveExamProvider>
-              <MainAppShell />
-            </ActiveExamProvider>
-          </AdminProvider>
-        </OfflineProvider>
-      </AuthProvider>
-    </ThemeProvider>
+    <LanguageProvider>
+      <ThemeProvider>
+        <AuthProvider>
+          <OfflineProvider>
+            <AdminProvider>
+              <ActiveExamProvider>
+                <MainAppShell />
+              </ActiveExamProvider>
+            </AdminProvider>
+          </OfflineProvider>
+        </AuthProvider>
+      </ThemeProvider>
+    </LanguageProvider>
   );
 }

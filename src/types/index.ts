@@ -27,6 +27,8 @@ export interface UserProfile {
   mutedUntil?: string | null;
   role?: StaffRole;
   showAgeInPublicProfile?: boolean;
+  streakDays?: number;
+  lastStreakDate?: string;
   createdAt: string;
   updatedAt: string;
   lastActiveAt: string;
@@ -208,7 +210,7 @@ export interface LeaderboardEntry {
   isCurrentUser?: boolean;
 }
 
-export type NavigationTab = 'home' | 'exams' | 'leaderboard' | 'profile' | 'install';
+export type NavigationTab = 'home' | 'exams' | 'community' | 'challenges' | 'study-plan' | 'leaderboard' | 'profile' | 'install';
 
 // ==========================================
 // Phase 3: Admin & Security Models
@@ -723,7 +725,8 @@ export type NotificationType =
   | 'exam_published'
   | 'exam_unpublished'
   | 'exam_republished'
-  | 'exam_updated';
+  | 'exam_updated'
+  | 'exam_result';
 
 export type BroadcastType = 
   | 'exam_published' 
@@ -839,10 +842,102 @@ export interface PublicUserProfile {
   avatar?: string;
   branch?: string;
   track?: string;
+  city?: string;
+  streakDays?: number;
   totalPoints: number;
   points?: number;
   rank?: number;
   age?: number;
   createdAt: string;
   examsCompleted?: number;
+}
+
+export interface ForumPost {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorPhoto?: string;
+  authorBranch?: string;
+  subject: SubjectId;
+  subjectNameAr: string;
+  title: string;
+  body: string;
+  tags?: string[];
+  likesCount: number;
+  likedBy?: string[];
+  repliesCount: number;
+  resolved?: boolean;
+  acceptedReplyId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ForumReply {
+  id: string;
+  postId: string;
+  authorId: string;
+  authorName: string;
+  authorPhoto?: string;
+  body: string;
+  helpfulCount: number;
+  helpfulBy?: string[];
+  isAccepted?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DuelChallenge {
+  id: string;
+  challengerId: string;
+  challengerName: string;
+  opponentId: string;
+  opponentName: string;
+  examId: string;
+  examTitle: string;
+  status: 'pending' | 'active' | 'completed' | 'declined';
+  challengerScore: number | null;
+  opponentScore: number | null;
+  winnerId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LeagueCityEntry {
+  city: string;
+  rank: number;
+  totalPoints: number;
+  studentsCount: number;
+  avgPoints: number;
+  topStudentName: string;
+  topStudentPoints: number;
+}
+
+export interface StudyPlanItem {
+  id: string;
+  userId: string;
+  subject: SubjectId;
+  subjectNameAr: string;
+  title: string;
+  targetDate: string; // YYYY-MM-DD
+  durationMinutes: number;
+  priority: 'high' | 'medium' | 'low';
+  completed: boolean;
+  notes?: string;
+  createdAt: string;
+}
+
+export interface MistakeQuestionItem {
+  attemptId: string;
+  examId: string;
+  examTitle: string;
+  examSubject: string;
+  questionId: string;
+  questionText: string;
+  options: string[];
+  studentAnswer: number | null;
+  correctAnswer: number;
+  explanation: string;
+  hint?: string;
+  solutionSteps?: string[];
+  submittedAt: string;
 }

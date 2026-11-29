@@ -57,6 +57,7 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
   const { isOnline } = useOffline();
   const [activeTab, setActiveTab] = useState<'notifications' | 'messages' | 'friends'>('notifications');
   const [processingId, setProcessingId] = useState<string | null>(null);
+  const [friendActionFeedback, setFriendActionFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Messages Tab state
   const [chats, setChats] = useState<ChatConversation[]>([]);
@@ -190,14 +191,15 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
   const handleAcceptFriend = async (notif: AppNotification) => {
     if (!profile || !notif.metadata?.requestId || !notif.senderId) return;
     setProcessingId(notif.id);
+    setFriendActionFeedback(null);
     try {
       await acceptFriendRequest(notif.metadata.requestId, notif.senderId, profile);
       await markNotificationAsRead(notif.id);
       const updatedFriends = await getFriendsList(profile.uid);
       setFriends(updatedFriends);
-      alert('تم قبول طلب الصداقة بنجاح! يمكنك الآن مراسلته.');
+      setFriendActionFeedback({ type: 'success', message: 'تم قبول طلب الصداقة بنجاح! يمكنك الآن مراسلته.' });
     } catch (err: any) {
-      alert(err.message || 'فشل قبول طلب الصداقة.');
+      setFriendActionFeedback({ type: 'error', message: err.message || 'فشل قبول طلب الصداقة.' });
     } finally {
       setProcessingId(null);
     }
@@ -206,11 +208,13 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
   const handleRejectFriend = async (notif: AppNotification) => {
     if (!notif.metadata?.requestId) return;
     setProcessingId(notif.id);
+    setFriendActionFeedback(null);
     try {
       await rejectFriendRequest(notif.metadata.requestId);
       await deleteNotification(notif.id);
+      setFriendActionFeedback({ type: 'success', message: 'تم رفض طلب الصداقة.' });
     } catch (err: any) {
-      alert(err.message || 'فشل رفض الطلب.');
+      setFriendActionFeedback({ type: 'error', message: err.message || 'فشل رفض الطلب.' });
     } finally {
       setProcessingId(null);
     }
@@ -356,6 +360,25 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
 
         {/* Tab Content Area */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
+          {friendActionFeedback && (
+            <div
+              className={`px-3.5 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 ${
+                friendActionFeedback.type === 'success'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300'
+              }`}
+            >
+              <span>{friendActionFeedback.message}</span>
+              <button
+                type="button"
+                onClick={() => setFriendActionFeedback(null)}
+                className="p-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                aria-label="إغلاق"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
           {/* TAB 1: الإشعارات */}
           {activeTab === 'notifications' && (
             <div className="space-y-4">

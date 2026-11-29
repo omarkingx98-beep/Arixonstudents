@@ -51,6 +51,7 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
   } | null>(null);
   const [friendStatuses, setFriendStatuses] = useState<Record<string, string>>({});
   const [pendingAddIds, setPendingAddIds] = useState<Set<string>>(new Set());
+  const [actionFeedback, setActionFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Search exclusively in 'publicProfiles' using prefix query on usernameLower with limit 20 (E3)
   useEffect(() => {
@@ -94,8 +95,18 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
           });
         });
 
-        // Exclude current user (E3 requirement)
-        const filtered = list.filter((p) => p.uid !== myProfile?.uid);
+        // Exclude current user & deduplicate by uid + usernameLower keeping highest points (#18)
+        const dedupedByKey = new Map<string, PublicUserProfile>();
+        for (const p of list) {
+          if (!p.uid || p.uid === myProfile?.uid) continue;
+          const unameKey = (p.username || '').trim().toLowerCase();
+          const key = unameKey && unameKey !== 'student' ? `u_${unameKey}` : `id_${p.uid}`;
+          const prev = dedupedByKey.get(key);
+          if (!prev || (p.totalPoints ?? 0) > (prev.totalPoints ?? 0)) {
+            dedupedByKey.set(key, p);
+          }
+        }
+        const filtered = Array.from(dedupedByKey.values());
 
         if (isMounted) {
           setProfiles(filtered);
@@ -155,6 +166,7 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
 
   const handleAddFriend = async (targetUser: PublicUserProfile) => {
     if (!myProfile) return;
+    setActionFeedback(null);
     setPendingAddIds((prev) => new Set(prev).add(targetUser.uid));
     try {
       await sendFriendRequest(myProfile, {
@@ -163,9 +175,9 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
         username: targetUser.username,
       });
       setFriendStatuses((prev) => ({ ...prev, [targetUser.uid]: 'pending_sent' }));
-      alert(`تم إرسال طلب الصداقة إلى @${targetUser.username} بنجاح.`);
+      setActionFeedback({ type: 'success', text: `تم إرسال طلب الصداقة إلى @${targetUser.username} بنجاح.` });
     } catch (err: any) {
-      alert(err.message || 'فشل إرسال طلب الصداقة.');
+      setActionFeedback({ type: 'error', text: err.message || 'فشل إرسال طلب الصداقة.' });
     } finally {
       setPendingAddIds((prev) => {
         const next = new Set(prev);
@@ -247,6 +259,22 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
                 رابط إنشاء الفهرس المطلوب في كونسول Firebase ↗
               </a>
             )}
+          </div>
+        )}
+
+        {/* Inline Action Feedback */}
+        {actionFeedback && (
+          <div
+            className={`my-2 p-2.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 ${
+              actionFeedback.type === 'success'
+                ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+            }`}
+          >
+            <span>{actionFeedback.text}</span>
+            <button type="button" onClick={() => setActionFeedback(null)} className="text-[11px] underline cursor-pointer">
+              إغلاق
+            </button>
           </div>
         )}
 

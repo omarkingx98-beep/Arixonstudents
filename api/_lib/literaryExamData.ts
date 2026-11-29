@@ -17,6 +17,7 @@ export const LITERARY_EXAM: Exam & { branch: string } = {
   status: 'available',
   published: true,
   allowRetake: false,
+  allowOffline: true,
   branch: 'مشترك', // المشترك يشمل الأدبي والعلمي
   createdAt: '2025-09-02T08:00:00.000Z',
   updatedAt: new Date().toISOString(),
@@ -43,7 +44,7 @@ export const LITERARY_EXAM_QUESTIONS: QuestionWithKey[] = [
       'بما أنه يصح إحلال كلمة (بعض) محل (من)، فإن المعنى هو التبعيض.'
     ],
     explanation: 'تفيد (من) هنا التبعيض لأنها تدل على جزء وبعض من مجموع الناس، ويصح استبدالها بكلمة (بعض).',
-    points: 7,
+    points: 5,
     difficulty: 'easy',
     source: 'امتحان الثانوية العامة الوزاري - مهارات اتصال',
     questionType: 'multiple_choice'
@@ -67,7 +68,7 @@ export const LITERARY_EXAM_QUESTIONS: QuestionWithKey[] = [
       'المخصوص بالمدح هو (المُجِدُّ) مبتدأ مؤخر، و(طالباً) تمييز منصوب.'
     ],
     explanation: 'الاسم النكرة المنصوب الواقع بعد (نِعْمَ) أو (بِئْسَ) يُعرب تمييزاً منصوباً مفسراً لفاعل ضمير مستتر تقديره هو.',
-    points: 7,
+    points: 5,
     difficulty: 'medium',
     source: 'قواعد التوجيهي الوزاري 2009',
     questionType: 'multiple_choice'
@@ -91,7 +92,7 @@ export const LITERARY_EXAM_QUESTIONS: QuestionWithKey[] = [
       'إذن: تسامَحَ ⟵ تَسامُح.'
     ],
     explanation: 'مصدر الفعل الخماسي المبدوء بتاء زائدة (تَفاعَلَ) يصاغ على وزن (تَفاعُل) بضم العين: تَسامَحَ تَسامُحاً، أما (مُسامحة) فمن الفعل الرباعي (سامَحَ).',
-    points: 6,
+    points: 5,
     difficulty: 'easy',
     source: 'أسئلة الصرف الوزارية',
     questionType: 'multiple_choice'
@@ -115,7 +116,7 @@ export const LITERARY_EXAM_QUESTIONS: QuestionWithKey[] = [
       'الخُلق معنى من المعاني التي يشتمل عليها الطالب، لذا يُسمى بدل اشتمال.'
     ],
     explanation: 'بدل الاشتمال هو ما كان البدل فيه دالاً على معنى من المعاني التي يشتمل عليها المبدل منه دون أن يكون جزءاً مادياً حقيقياً منه.',
-    points: 7,
+    points: 5,
     difficulty: 'medium',
     source: 'قواعد التوجيهي - التوابع',
     questionType: 'multiple_choice'
@@ -139,7 +140,7 @@ export const LITERARY_EXAM_QUESTIONS: QuestionWithKey[] = [
       'إذن البحر المقصود هو بحر الكامل.'
     ],
     explanation: 'تفعيلة (مُتَفاعِلُنْ) بفتح التاء هي التفعيلة الأساسية لبحر الكامل، وضابطه: كمل الجمال من البحور الكاملُ / متفاعلن متفاعلن متفاعلن.',
-    points: 7,
+    points: 5,
     difficulty: 'medium',
     source: 'العروض والقافية - التوجيهي الوزاري',
     questionType: 'multiple_choice'
@@ -163,7 +164,7 @@ export const LITERARY_EXAM_QUESTIONS: QuestionWithKey[] = [
       'جملة «ما أروعَ صدقَ العزيمةِ» على وزن (ما أفعَلَه)، وهي تعجب قياسي، أما البقية فصيغ سماعية.'
     ],
     explanation: '«ما أروعَ صدقَ العزيمة!» صيغة تعجب قياسية على وزن (ما أفعَلَه)، أما (لله درك) و(سبحان الله) و(يا لك) فكلها أساليب تعجب سماعية.',
-    points: 7,
+    points: 5,
     difficulty: 'easy',
     source: 'قواعد التوجيهي - أسلوب التعجب',
     questionType: 'multiple_choice'
@@ -187,7 +188,7 @@ export const LITERARY_EXAM_QUESTIONS: QuestionWithKey[] = [
       'القول (مبيوع) خطأ شائع في الاستعمال اللغوي المعاصر.'
     ],
     explanation: 'اسم المفعول من الفعل الثلاثي الأجوف اليائي (باع) هو (مَبِيع) بحذف واو مفعول، ومثله: دان يدين مدين، وشاد يشيد مشيد.',
-    points: 7,
+    points: 5,
     difficulty: 'medium',
     source: 'الصرف الوزاري - اسم الفاعل والمفعول',
     questionType: 'multiple_choice'
@@ -211,7 +212,7 @@ export const LITERARY_EXAM_QUESTIONS: QuestionWithKey[] = [
       'إذن (القدسَ) اسم أنَّ منصوب وعلامة نصبه الفتحة الظاهرة على آخره.'
     ],
     explanation: 'تُضبط كلمة (القدسَ) بالفتحة لأنها اسم الحرف الناسخ (أنَّ) المنصوب.',
-    points: 6,
+    points: 5,
     difficulty: 'easy',
     source: 'قواعد النحو الوزارية',
     questionType: 'multiple_choice'
@@ -235,7 +236,7 @@ export const LITERARY_EXAM_QUESTIONS: QuestionWithKey[] = [
       'وردت ثلاثة أضداد مرتبة في مواجهة ثلاثة أضداد أخرى، وهذا هو تعريف المقابلة البلاغية.'
     ],
     explanation: 'المقابلة هي الإتيان بمعنيين أو أكثر ثم الإتيان بما يقابل ذلك على الترتيب، وهنا (حاربوا/سالموا)، (أذلوا/أعزوا)، (عزيزاً/ذليلاً).',
-    points: 7,
+    points: 5,
     difficulty: 'medium',
     source: 'البلاغة العربية والنقد الأدبي',
     questionType: 'multiple_choice'
@@ -259,7 +260,7 @@ export const LITERARY_EXAM_QUESTIONS: QuestionWithKey[] = [
       'الحرف الذي يسبق الألف في (اهتدى) هو الدال، إذن لم تسبق بياء فتكتب مقصورة.'
     ],
     explanation: 'تكتب الألف اللينة في الأفعال والأسماء الزائدة على ثلاثة أحرف على صورة الياء غير المنقوطة (ى) إذا لم تكن مسبوقة بياء.',
-    points: 6,
+    points: 5,
     difficulty: 'easy',
     source: 'الإملاء والترقيم الوزاري',
     questionType: 'multiple_choice'
@@ -283,7 +284,7 @@ export const LITERARY_EXAM_QUESTIONS: QuestionWithKey[] = [
       'إذن هو فعل مضارع مجزوم وعلامة جزمه السكون الظاهر على آخره.'
     ],
     explanation: 'تعد (لا الناهية) من الأدوات التي تجزم فعلاً مضارعاً واحداً، وتجزم صحيح الآخر بالسكون.',
-    points: 7,
+    points: 5,
     difficulty: 'easy',
     source: 'قواعد النحو الوزارية 2009',
     questionType: 'multiple_choice'
@@ -307,7 +308,7 @@ export const LITERARY_EXAM_QUESTIONS: QuestionWithKey[] = [
       'ما جاء منوناً واتصل به متمم لمعناه يُصنّف منادى شبيهاً بالمضاف وهو معرب منصوب.'
     ],
     explanation: 'المنادى الشبيه بالمضاف هو ما اتصل به شيء يتمم معناه (كالمعمول أو الجار والمجرور) ويكون مشتقاً منوناً منصوباً.',
-    points: 7,
+    points: 5,
     difficulty: 'medium',
     source: 'النحو والصرف - أسلوب النداء',
     questionType: 'multiple_choice'
@@ -331,7 +332,7 @@ export const LITERARY_EXAM_QUESTIONS: QuestionWithKey[] = [
       'قاعدة الإبدال: إذا كانت فاء (افتعل) صاداً تُقلب تاء الافتعال طاءً لتناسب حروف الإطباق، فأصبحت (اصطبر).'
     ],
     explanation: 'حدث في الفعل (اصطبر) إبدال، حيث أبدلت تاء الافتعال طاءً لأن فاء الكلمة حرف إطباق (صاد)؛ أصلها: اصتبر.',
-    points: 7,
+    points: 5,
     difficulty: 'hard',
     source: 'الصرف - الإبدال والإعلال',
     questionType: 'multiple_choice'
@@ -356,7 +357,7 @@ export const LITERARY_EXAM_QUESTIONS: QuestionWithKey[] = [
       'إذن الوزن الصرفي لكلمة (قِفْ) هو: (عِلْ).'
     ],
     explanation: 'حذفت فاء الفعل (الواو) في الأمر (قِف)، فقوبل الحذف في الميزان الصرفي، فوزن (قِف) هو (عِل).',
-    points: 6,
+    points: 5,
     difficulty: 'medium',
     source: 'الميزان الصرفي الوزاري',
     questionType: 'multiple_choice'

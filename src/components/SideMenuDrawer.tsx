@@ -12,13 +12,16 @@ import {
   Moon, 
   ShieldCheck, 
   ArrowLeft,
-  GraduationCap,
-  MessageCircle
+  MessageCircle,
+  MessageSquare,
+  Swords,
+  Calendar
 } from 'lucide-react';
 import { Logo } from './Logo';
 import { useAuth } from '../context/AuthContext';
 import { useAdmin } from '../context/AdminContext';
 import { useTheme } from '../context/ThemeContext';
+import { useLanguage } from '../context/LanguageContext';
 import type { NavigationTab } from '../types';
 
 interface SideMenuDrawerProps {
@@ -43,6 +46,7 @@ export const SideMenuDrawer: React.FC<SideMenuDrawerProps> = ({
   const { profile } = useAuth();
   const { isAdmin } = useAdmin();
   const { theme, toggleTheme } = useTheme();
+  const { t, language } = useLanguage();
 
   if (!isOpen) return null;
 
@@ -198,14 +202,17 @@ export const SideMenuDrawer: React.FC<SideMenuDrawerProps> = ({
           {/* Section: Platform Navigation */}
           <div className="space-y-1.5">
             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 px-1">
-              صفحات المنصة
+              {language === 'en' ? 'Platform Pages' : 'صفحات المنصة'}
             </span>
 
             {[
-              { id: 'home' as const, label: 'الرئيسية', icon: Home },
-              { id: 'exams' as const, label: 'الامتحانات التفاعلية', icon: BookOpen },
-              { id: 'leaderboard' as const, label: 'لوحة الشرف والترتيب', icon: Trophy },
-              { id: 'profile' as const, label: 'الملف الشخصي والإحصائيات', icon: User },
+              { id: 'home' as const, label: t('nav.home', 'الرئيسية'), icon: Home },
+              { id: 'exams' as const, label: t('nav.exams', 'الامتحانات التفاعلية'), icon: BookOpen },
+              { id: 'community' as const, label: t('nav.community', 'منتدى الأسئلة والمناقشات'), icon: MessageSquare },
+              { id: 'challenges' as const, label: t('nav.challenges', 'التحديات والمواجهات والدوري'), icon: Swords },
+              { id: 'study-plan' as const, label: t('nav.study_plan', 'خطة الدراسة وبنك الأخطاء'), icon: Calendar },
+              { id: 'leaderboard' as const, label: t('nav.leaderboard', 'لوحة الشرف والترتيب'), icon: Trophy },
+              { id: 'profile' as const, label: t('nav.profile', 'الملف الشخصي والإحصائيات'), icon: User },
             ].map((item) => {
               const Icon = item.icon;
               return (

@@ -24,12 +24,14 @@ interface ExamReviewViewProps {
   attempt: ExamAttempt;
   userId: string;
   onBack: () => void;
+  onBackToExams?: () => void;
 }
 
 export const ExamReviewView: React.FC<ExamReviewViewProps> = ({
   attempt,
   userId,
   onBack,
+  onBackToExams,
 }) => {
   const rawInitialReviews: QuestionReview[] = (attempt as any).reviews || [];
   const initialReviews = repairChemistryReviewsIfNeeded(
@@ -126,10 +128,10 @@ export const ExamReviewView: React.FC<ExamReviewViewProps> = ({
         <button
           id="back-from-review-btn"
           onClick={onBack}
-          className="py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 font-bold text-xs sm:text-sm hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors flex items-center gap-1.5 cursor-pointer"
+          className="py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 font-bold text-xs sm:text-sm hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors flex items-center gap-1.5 cursor-pointer shrink-0"
         >
           <ArrowRight className="w-4 h-4" />
-          <span>العودة</span>
+          <span>العودة للنتيجة</span>
         </button>
       </div>
 
@@ -329,7 +331,7 @@ export const ExamReviewView: React.FC<ExamReviewViewProps> = ({
                         className={`p-3.5 sm:p-4 rounded-2xl border flex items-center justify-between gap-3 text-right ${optionStyle}`}
                       >
                         <div className="flex items-center gap-3 flex-1 min-w-0">
-                          <span className={`w-7 h-7 rounded-lg font-bold text-xs flex items-center justify-center flex-shrink-0 ${
+                          <span className={`w-7 h-7 rounded-lg font-arabic-badge font-bold text-xs flex items-center justify-center flex-shrink-0 ${
                             isRightAnswer
                               ? 'bg-emerald-600 text-white'
                               : isStudentPick
@@ -437,7 +439,7 @@ export const ExamReviewView: React.FC<ExamReviewViewProps> = ({
       {/* Bottom Back Button */}
       <div className="pt-4 text-center">
         <button
-          onClick={onBack}
+          onClick={onBackToExams || onBack}
           className="w-full sm:w-auto px-8 py-3 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-bold text-sm hover:opacity-90 transition-opacity cursor-pointer"
         >
           العودة لقائمة الامتحانات

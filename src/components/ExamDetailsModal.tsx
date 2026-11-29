@@ -133,11 +133,11 @@ export const ExamDetailsModal: React.FC<ExamDetailsModalProps> = ({
               <div className="w-8 h-8 mx-auto mb-1.5 rounded-xl bg-amber-100/70 dark:bg-amber-900/50 flex items-center justify-center text-amber-600 dark:text-amber-400">
                 <Award className="w-4 h-4" />
               </div>
-              <div className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+              <div className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tabular-nums">
                 {exam.totalPoints}
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                نقطة
+                نقطة ({Math.max(1, Math.round((exam.totalPoints || 0) / Math.max(1, exam.questionCount || 1)))}/سؤال)
               </div>
             </div>
           </div>

@@ -16,6 +16,7 @@ export const ISLAMIC_EXAM: Exam = {
   status: 'available',
   published: true,
   allowRetake: false,
+  allowOffline: true,
   branch: 'مشترك', // متاح لطلبة العلمي والأدبي
   grade: 'الثاني عشر',
   createdAt: '2025-09-03T08:00:00.000Z',

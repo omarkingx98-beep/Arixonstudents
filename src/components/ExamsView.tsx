@@ -36,7 +36,9 @@ import {
   Trash2,
   RefreshCw,
   WifiOff,
-  AlertCircle
+  AlertCircle,
+  Search,
+  X
 } from 'lucide-react';
 
 import { getBranchSubjects } from '../data/curriculumSubjects';
@@ -69,6 +71,9 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
   const { isOnline, refreshPendingQueue } = useOffline();
   const [selectedSubject, setSelectedSubject] = useState<SubjectId>('all');
   const [branchFilter, setBranchFilter] = useState<'my_branch' | 'all' | 'علمي' | 'أدبي'>('my_branch');
+  const [searchText, setSearchText] = useState<string>('');
+  const [difficultyFilter, setDifficultyFilter] = useState<'all' | 'easy' | 'medium' | 'hard'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'not_started' | 'in_progress' | 'completed' | 'downloaded'>('all');
   const [exams, setExams] = useState<Exam[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -397,6 +402,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
         attempt={currentAttempt}
         userId={profile.uid}
         onBack={() => setViewMode('results')}
+        onBackToExams={handleBackToList}
       />
     );
   }
@@ -477,8 +483,62 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
         </button>
       </div>
 
-      {/* Subject Filter Pills */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+      {/* Search & Advanced Filters Bar (#19) */}
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+        <div className="md:col-span-6 relative">
+          <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            id="exams-search-input"
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            placeholder="ابحث عن امتحان، مادة، أو درس..."
+            className="w-full pr-10 pl-9 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111625] text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
+          {searchText && (
+            <button
+              type="button"
+              onClick={() => setSearchText('')}
+              aria-label="مسح البحث"
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        <div className="md:col-span-3">
+          <select
+            id="exams-difficulty-filter"
+            value={difficultyFilter}
+            onChange={(e) => setDifficultyFilter(e.target.value as any)}
+            className="w-full px-3 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111625] text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          >
+            <option value="all">كل المستويات</option>
+            <option value="easy">مستوى: سهل</option>
+            <option value="medium">مستوى: متوسط</option>
+            <option value="hard">مستوى: متقدم</option>
+          </select>
+        </div>
+
+        <div className="md:col-span-3">
+          <select
+            id="exams-status-filter"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as any)}
+            className="w-full px-3 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111625] text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          >
+            <option value="all">كل الحالات</option>
+            <option value="not_started">لم يبدأ بعد</option>
+            <option value="in_progress">قيد الحل</option>
+            <option value="completed">مكتمل</option>
+            <option value="downloaded">منزّل بدون إنترنت</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Subject Filter Chips (wrapping cleanly, no horizontal clipping #13) */}
+      <div className="flex items-center flex-wrap gap-2 pb-1">
         <div className="flex items-center gap-1.5 text-xs text-slate-400 pl-1">
           <Filter className="w-3.5 h-3.5" />
           <span className="hidden sm:inline">المادة:</span>
@@ -548,8 +608,9 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
         </div>
       )}
 
-      {/* Strict Client-side Branch Filtration */}
+      {/* Strict Client-side Branch, Search, Difficulty & Status Filtration */}
       {(() => {
+        const cleanQuery = searchText.trim().toLowerCase();
         const visibleExams = exams.filter((exam) => {
           if (effectiveBranch === 'أدبي') {
             if (['physics', 'chemistry', 'biology', 'geology'].includes(exam.subject)) return false;
@@ -563,6 +624,25 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
             if (exam.title?.includes('تاريخ') || exam.title?.includes('جغرافيا') || exam.title?.includes('مالية') || exam.title?.includes('قضايا')) return false;
             if (exam.lesson?.includes('تاريخ') || exam.lesson?.includes('جغرافيا') || exam.lesson?.includes('مالية')) return false;
           }
+
+          if (cleanQuery) {
+            const hay = `${exam.title || ''} ${exam.subjectNameAr || ''} ${exam.lesson || ''} ${exam.description || ''}`.toLowerCase();
+            if (!hay.includes(cleanQuery)) return false;
+          }
+
+          if (difficultyFilter !== 'all' && exam.difficulty !== difficultyFilter) {
+            return false;
+          }
+
+          const isComp = (exam.userAttemptStatus === 'completed' || exam.userAttemptStatus === 'submitted_pending') && Boolean(exam.userLastAttemptId);
+          const isProg = !isComp && exam.userAttemptStatus === 'in_progress';
+          const isDl = Boolean(downloadedPackages[exam.id]);
+
+          if (statusFilter === 'completed' && !isComp) return false;
+          if (statusFilter === 'in_progress' && !isProg) return false;
+          if (statusFilter === 'not_started' && (isComp || isProg)) return false;
+          if (statusFilter === 'downloaded' && !isDl) return false;
+
           return true;
         });
 
@@ -584,6 +664,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
 
                 const earnedMarks = Math.round(((exam.userScore ?? 0) / 100) * (exam.totalPoints || 100));
                 const totalMarks = exam.totalPoints || 100;
+                const ptsPerQ = Math.max(1, Math.round(totalMarks / Math.max(1, exam.questionCount || 10)));
                 const downloadedPkg = downloadedPackages[exam.id];
                 const hasVersionUpdate = Boolean(
                   downloadedPkg &&
@@ -591,6 +672,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                 );
                 const isPendingSync = exam.userAttemptStatus === 'submitted_pending';
                 const canStartNow = isOnline || Boolean(downloadedPkg) || isCompleted;
+                const allowOfflinePkg = exam.allowOffline !== false;
 
                 return (
                   <div
@@ -630,8 +712,8 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                             const isExpiredNow = hasEnd && new Date(exam.userAttemptExpectedEndAt!).getTime() <= nowMs;
                             return (
                               <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200 flex items-center gap-1">
-                                <Clock className="w-3 h-3 animate-pulse" />
-                                <span>
+                                <Clock className="w-3 h-3" />
+                                <span className="tabular-nums">
                                   {isExpiredNow
                                     ? 'انتهى الوقت'
                                     : remainingStr
@@ -651,12 +733,12 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                       <p className="text-xs text-blue-600 dark:text-blue-400 font-medium mb-2">
                         {exam.lesson}
                       </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed mb-4">
+                      <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed mb-4">
                         {exam.description}
                       </p>
 
-                      {/* Offline Download Package Controls */}
-                      {(exam.allowOffline || downloadedPkg) && (
+                      {/* Offline Download Package Controls (Enabled for ALL published exams) */}
+                      {(allowOfflinePkg || downloadedPkg) && (
                         <div className="mb-3 p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-800 flex flex-col gap-2">
                           {downloadedPkg ? (
                             <>
@@ -694,7 +776,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                                 </div>
                               )}
                             </>
-                          ) : exam.allowOffline ? (
+                          ) : allowOfflinePkg ? (
                             <button
                               type="button"
                               id={`download-offline-pkg-${exam.id}`}
@@ -718,19 +800,19 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                         </div>
                       )}
 
-                      {/* Metrics Bar */}
+                      {/* Metrics Bar (#4 explicit per-question points breakdown) */}
                       <div className="grid grid-cols-3 gap-2 text-xs text-slate-600 dark:text-slate-400 border-t border-slate-100 dark:border-slate-800 pt-3">
                         <div className="flex items-center gap-1.5">
-                          <HelpCircle className="w-3.5 h-3.5 text-slate-400" />
-                          <span>{exam.questionCount} سؤال</span>
+                          <HelpCircle className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          <span className="tabular-nums">{exam.questionCount} سؤال</span>
                         </div>
                         <div className="flex items-center gap-1.5">
-                          <Clock className="w-3.5 h-3.5 text-slate-400" />
-                          <span>{exam.durationMinutes} دقيقة</span>
+                          <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          <span className="tabular-nums">{exam.durationMinutes} دقيقة</span>
                         </div>
                         <div className="flex items-center gap-1.5">
-                          <Award className="w-3.5 h-3.5 text-amber-500" />
-                          <span>{exam.totalPoints} نقطة</span>
+                          <Award className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          <span className="tabular-nums">{totalMarks} نقطة ({ptsPerQ}/سؤال)</span>
                         </div>
                       </div>
                     </div>
@@ -743,7 +825,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                             <span className="text-slate-500 font-medium">
                               {isPendingSync ? 'النتيجة المبدئية:' : 'النتيجة:'}
                             </span>
-                            <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                            <span className="font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
                               {exam.userScore !== undefined ? `${exam.userScore}% (${earnedMarks} / ${totalMarks})` : 'تم الإنجاز'}
                             </span>
                           </div>
@@ -784,7 +866,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                             ) : (
                               <>
                                 <RotateCcw className="w-4 h-4" />
-                                <span>
+                                <span className="tabular-nums">
                                   {isExpiredNow
                                     ? 'استكمال / احتساب النتيجة'
                                     : remainingStr
@@ -822,35 +904,42 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
             </div>
           );
         }
+
+        if (!isLoading && visibleExams.length === 0) {
+          return (
+            <div
+              id="exams-empty-state"
+              className="rounded-3xl border border-slate-200/90 dark:border-slate-800/90 bg-white dark:bg-[#111625] p-8 sm:p-12 text-center shadow-xs max-w-xl mx-auto my-4"
+            >
+              <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-blue-50 dark:bg-blue-950/50 border border-blue-100 dark:border-blue-900/50 flex items-center justify-center text-blue-600 dark:text-blue-400">
+                <BookOpen className="w-8 h-8" />
+              </div>
+
+              <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mb-2">
+                لا توجد امتحانات مطابقة للفلتر الحالي
+              </h2>
+
+              <p className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed mb-6">
+                جرّب مسح كلمات البحث أو تغيير تصنيف المادة والمستوى للاطلاع على جميع الامتحانات المتاحة لجيل 2009.
+              </p>
+
+              <button
+                onClick={() => {
+                  setSelectedSubject('all');
+                  setSearchText('');
+                  setDifficultyFilter('all');
+                  setStatusFilter('all');
+                }}
+                className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs transition-colors cursor-pointer"
+              >
+                عرض جميع الامتحانات
+              </button>
+            </div>
+          );
+        }
+
         return null;
       })()}
-
-      {/* Professional Empty State */}
-      {!isLoading && exams.length === 0 && (
-        <div
-          id="exams-empty-state"
-          className="rounded-3xl border border-slate-200/90 dark:border-slate-800/90 bg-white dark:bg-[#111625] p-8 sm:p-12 text-center shadow-xs max-w-xl mx-auto my-4"
-        >
-          <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-blue-50 dark:bg-blue-950/50 border border-blue-100 dark:border-blue-900/50 flex items-center justify-center text-blue-600 dark:text-blue-400">
-            <BookOpen className="w-8 h-8" />
-          </div>
-
-          <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mb-2">
-            لا توجد امتحانات متاحة حاليًا لهذا التصنيف
-          </h2>
-
-          <p className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed mb-6">
-            اختر تصنيفاً آخر أو مادة أخرى من القائمة العلوية للاطلاع على بنك الامتحانات النشطة لجيل 2009.
-          </p>
-
-          <button
-            onClick={() => setSelectedSubject('all')}
-            className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs transition-colors cursor-pointer"
-          >
-            عرض جميع الامتحانات
-          </button>
-        </div>
-      )}
 
       {/* Exam Details Preview Modal */}
       {selectedExamForModal && (

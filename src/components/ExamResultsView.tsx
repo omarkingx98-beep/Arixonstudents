@@ -194,6 +194,18 @@ export const ExamResultsView: React.FC<ExamResultsViewProps> = ({
         id="exam-result-score-card"
         className="p-6 sm:p-8 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm text-center space-y-5"
       >
+        {isSyncing && isProvisional && accuratePercentage === 0 && correctCount === 0 ? (
+          <div className="py-10 space-y-3">
+            <RefreshCw className="w-10 h-10 animate-spin text-blue-600 mx-auto" />
+            <p className="text-sm font-bold text-slate-800 dark:text-slate-200">
+              جاري مزامنة النتيجة وحساب الدرجات الرسمية...
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              لحظات وسيتم عرض نتيجتك الدقيقة وتفاصيل المراجعة.
+            </p>
+          </div>
+        ) : (
+        <>
         <div className="relative w-36 h-36 mx-auto flex items-center justify-center">
           <svg className="w-full h-full transform -rotate-90" viewBox="0 0 100 100">
             <circle
@@ -218,7 +230,7 @@ export const ExamResultsView: React.FC<ExamResultsViewProps> = ({
           </svg>
 
           <div className="absolute inset-0 flex flex-col items-center justify-center">
-            <span className="text-3xl sm:text-4xl font-black text-slate-900 dark:text-white">
+            <span className="text-3xl sm:text-4xl font-black text-slate-900 dark:text-white tabular-nums">
               {accuratePercentage}%
             </span>
             <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
@@ -231,6 +243,8 @@ export const ExamResultsView: React.FC<ExamResultsViewProps> = ({
             )}
           </div>
         </div>
+        </>
+        )}
 
         <div>
           <h2 className={`text-lg sm:text-xl font-bold ${performance.color}`}>

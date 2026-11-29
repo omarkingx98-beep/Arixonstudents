@@ -1,5 +1,11 @@
 import type { ExamAttempt, QuestionReview } from '../types';
 import { CHEMISTRY_EXAM_ID, CHEMISTRY_EXAM_QUESTIONS } from '../data/chemistryQuantumExamData';
+import { LITERARY_BRANCH_EXAMS } from '../data/literaryBranchExamsData';
+
+const TEN_QUESTION_EXAM_IDS = new Set([
+  CHEMISTRY_EXAM_ID,
+  ...LITERARY_BRANCH_EXAMS.map((e) => e.id),
+]);
 
 export interface NormalizedAttemptMetrics {
   score: number;
@@ -173,7 +179,7 @@ export function normalizeAttemptMetrics(
     Number(safeAttempt.questionCount || 0) ||
     (hasReviews ? reviews.length : 0) ||
     (correctCount + wrongCount + unansweredCount > 0 ? correctCount + wrongCount + unansweredCount : 0) ||
-    (safeAttempt.examId === CHEMISTRY_EXAM_ID ? 10 : 20);
+    (safeAttempt.examId && TEN_QUESTION_EXAM_IDS.has(safeAttempt.examId) ? 10 : 20);
 
   let pointsFromReviews = 0;
 

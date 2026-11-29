@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useAdmin } from '../context/AdminContext';
+import { useLanguage } from '../context/LanguageContext';
 import { 
   X, 
   Sun, 
@@ -74,10 +75,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const { user, profile, signOut, refreshProfile, hasPasswordProvider, isGoogleUser, linkPassword, sendPasswordReset } = useAuth();
   const { theme, setTheme } = useTheme();
   const { isAdmin } = useAdmin();
+  const { language, setLanguage, t } = useLanguage();
   const { isOnline, isSyncing, syncNow } = useOffline();
 
   const [activeSubView, setActiveSubView] = useState<'main' | 'privacy' | 'about' | 'goals' | 'friends' | 'developer' | 'security' | 'support' | 'install'>(initialSubView || 'main');
-  const [selectedLanguage, setSelectedLanguage] = useState<'ar' | 'en'>('ar');
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [pendingLogoutList, setPendingLogoutList] = useState<PendingSubmissionRecord[] | null>(null);
   const [logoutSyncMessage, setLogoutSyncMessage] = useState<string | null>(null);
@@ -87,11 +88,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [communitySettings, setCommunitySettings] = useState<CommunitySettings | null>(null);
 
   // PWA Install hook and helpers
-  const { isInstallable, isInstalled, isIOS, isInAppBrowser, triggerInstall } = usePWAInstall();
-  const [pwaInstallSuccess, setPwaInstallSuccess] = useState<string | null>(null);
-  const [pwaCopied, setPwaCopied] = useState<boolean>(false);
+  const { isInstallable, isInstalled, triggerInstall } = usePWAInstall();
 
   // Security & Password states
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
   const [securityPassword, setSecurityPassword] = useState('');
   const [securityConfirmPassword, setSecurityConfirmPassword] = useState('');
   const [showSecurityPassword, setShowSecurityPassword] = useState(false);
@@ -204,13 +205,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </button>
             )}
             <h3 className="font-bold text-lg">
-              {activeSubView === 'main' && 'الإعدادات'}
-              {activeSubView === 'security' && 'أمان الحساب وكلمة المرور'}
-              {activeSubView === 'privacy' && 'سياسة الخصوصية'}
-              {activeSubView === 'about' && 'حول منصة Arixon'}
-              {activeSubView === 'goals' && 'المهام والتذكيرات الدراسية'}
-              {activeSubView === 'friends' && 'قائمة أصدقائي'}
-              {activeSubView === 'developer' && 'خيارات المطور'}
+              {activeSubView === 'main' && t('nav.settings', 'الإعدادات')}
+              {activeSubView === 'security' && (language === 'en' ? 'Account Security & Password' : 'أمان الحساب وكلمة المرور')}
+              {activeSubView === 'privacy' && (language === 'en' ? 'Privacy Policy' : 'سياسة الخصوصية')}
+              {activeSubView === 'about' && (language === 'en' ? 'About Arixon' : 'حول منصة Arixon')}
+              {activeSubView === 'goals' && (language === 'en' ? 'Study Goals & Tasks' : 'المهام والتذكيرات الدراسية')}
+              {activeSubView === 'friends' && (language === 'en' ? 'My Friends' : 'قائمة أصدقائي')}
+              {activeSubView === 'developer' && (language === 'en' ? 'Developer Info' : 'خيارات المطور')}
+              {activeSubView === 'support' && (language === 'en' ? 'Support & Suggestions' : 'الشكاوى، الدعم الفني والاقتراحات')}
+              {activeSubView === 'install' && (language === 'en' ? 'Install Arixon App' : 'تثبيت تطبيق Arixon')}
             </h3>
           </div>
 
@@ -229,7 +232,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {/* Appearance Section */}
             <div>
               <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">
-                المظهر (Theme)
+                {t('settings.theme', 'المظهر (Theme)')}
               </label>
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -242,7 +245,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }`}
                 >
                   <Sun className="w-4 h-4 text-amber-500" />
-                  <span>فاتح (Theme A)</span>
+                  <span>{t('settings.light', 'فاتح')}</span>
                   {theme === 'light' && <Check className="w-3.5 h-3.5" />}
                 </button>
 
@@ -256,7 +259,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }`}
                 >
                   <Moon className="w-4 h-4 text-indigo-400" />
-                  <span>داكن (Theme B)</span>
+                  <span>{t('settings.dark', 'داكن')}</span>
                   {theme === 'dark' && <Check className="w-3.5 h-3.5" />}
                 </button>
               </div>
@@ -265,37 +268,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {/* Language Section */}
             <div>
               <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">
-                اللغة (Language)
+                {t('settings.language', 'اللغة (Language)')}
               </label>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   id="lang-ar-btn"
-                  onClick={() => setSelectedLanguage('ar')}
+                  type="button"
+                  onClick={() => setLanguage('ar')}
                   className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-2xl border text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                    selectedLanguage === 'ar'
+                    language === 'ar'
                       ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
                       : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                   }`}
                 >
-                  <span>العربية (الأساسية)</span>
-                  {selectedLanguage === 'ar' && <Check className="w-3.5 h-3.5" />}
+                  <span>العربية (RTL)</span>
+                  {language === 'ar' && <Check className="w-3.5 h-3.5" />}
                 </button>
 
                 <button
                   id="lang-en-btn"
-                  onClick={() => setSelectedLanguage('en')}
+                  type="button"
+                  onClick={() => setLanguage('en')}
                   className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-2xl border text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                    selectedLanguage === 'en'
+                    language === 'en'
                       ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
                       : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                   }`}
                 >
-                  <span>English</span>
-                  {selectedLanguage === 'en' && <Check className="w-3.5 h-3.5" />}
+                  <span>English (LTR)</span>
+                  {language === 'en' && <Check className="w-3.5 h-3.5" />}
                 </button>
               </div>
               <p className="text-[11px] text-slate-400 mt-1.5">
-                الواجهة مهيأة هيكلياً بالكامل للغتين، واللغة العربية هي المعتمدة رسمياً لمناهج التوجيهي.
+                {language === 'en'
+                  ? 'Navigation, labels, and layout direction update immediately across the app.'
+                  : 'يتم تبديل لغة القوائم والاتجاه (RTL / LTR) فوراً عبر التطبيق، وتبقى نصوص الامتحانات الوزارية بالعربية.'}
               </p>
             </div>
 
@@ -927,6 +934,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               <div className="space-y-2.5 pt-1">
+                {hasPasswordProvider && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      كلمة المرور الحالية (مطلوبة لتأكيد التغيير)
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="security-current-password-input"
+                        type={showCurrentPassword ? 'text' : 'password'}
+                        dir="ltr"
+                        placeholder="••••••••"
+                        value={currentPassword}
+                        onChange={(e) => {
+                          setCurrentPassword(e.target.value);
+                          setSecurityError(null);
+                        }}
+                        className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#182032] text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowCurrentPassword(!showCurrentPassword)}
+                        className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                      >
+                        {showCurrentPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     كلمة المرور الجديدة (6 خانات أو أكثر)
@@ -975,11 +1011,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <button
                   id="save-security-password-btn"
                   type="button"
-                  disabled={isSavingSecurityPassword || !securityPassword.trim()}
+                  disabled={isSavingSecurityPassword || !securityPassword.trim() || (hasPasswordProvider && !currentPassword.trim())}
                   onClick={async () => {
                     const clean = securityPassword.trim();
+                    if (hasPasswordProvider && !currentPassword.trim()) {
+                      setSecurityError('يرجى إدخال كلمة المرور الحالية لتأكيد هويتك.');
+                      return;
+                    }
                     if (!clean || clean.length < 6) {
-                      setSecurityError('يجب أن تتكون كلمة المرور من 6 خانات أو أحرف على الأقل.');
+                      setSecurityError('يجب أن تتكون كلمة المرور الجديدة من 6 خانات أو أحرف على الأقل.');
                       return;
                     }
                     if (clean !== securityConfirmPassword.trim()) {
@@ -990,8 +1030,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       setIsSavingSecurityPassword(true);
                       setSecurityError(null);
                       setSecuritySuccess(null);
-                      await linkPassword(clean);
+                      await linkPassword(clean, hasPasswordProvider ? currentPassword : undefined);
                       setSecuritySuccess('تم حفظ كلمة المرور بنجاح! يمكنك الآن تسجيل الدخول إما عبر Google أو بالبريد وكلمة المرور في أي وقت.');
+                      setCurrentPassword('');
                       setSecurityPassword('');
                       setSecurityConfirmPassword('');
                     } catch (err: any) {
@@ -1000,7 +1041,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       setIsSavingSecurityPassword(false);
                     }
                   }}
-                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs sm:text-sm shadow-xs transition-all cursor-pointer disabled:opacity-50"
+                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 dark:disabled:bg-slate-700 disabled:text-slate-500 disabled:cursor-not-allowed text-white font-bold text-xs sm:text-sm shadow-xs transition-all cursor-pointer"
                 >
                   {isSavingSecurityPassword ? (
                     <>
@@ -1057,18 +1098,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {/* Support, Complaints & Suggestions SubView */}
         {activeSubView === 'support' && (
           <div className="space-y-4">
-            <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
-              <button
-                onClick={() => setActiveSubView('main')}
-                className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500"
-              >
-                <ChevronLeft className="w-5 h-5 rotate-180" />
-              </button>
-              <h3 className="font-bold text-sm sm:text-base text-slate-800 dark:text-slate-100 flex items-center gap-2">
-                <MessageSquare className="w-4 h-4 text-teal-500" />
-                <span>الشكاوى، الدعم الفني والاقتراحات</span>
-              </h3>
-            </div>
 
             <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
               يسعدنا سماع صوتك. سيصل طلبك مباشرة إلى فريق الإشراف والدعم، وسيتم الرد عليك رسميًا عبر الإشعارات.

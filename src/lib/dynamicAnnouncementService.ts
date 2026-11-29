@@ -181,6 +181,10 @@ export async function seedInitialDynamicAnnouncements(): Promise<void> {
 function filterUnexpired(items: DynamicAnnouncement[]): DynamicAnnouncement[] {
   const now = Date.now();
   return items.filter((item) => {
+    const hay = `${item.title || ''} ${item.content || ''} ${item.createdAt || ''}`;
+    if (hay.includes('20 أكتوبر') || hay.includes('2026-10-20') || hay.includes('Oct 20')) {
+      return false;
+    }
     if (item.expiresAt) {
       const exp = new Date(item.expiresAt).getTime();
       if (!isNaN(exp) && exp <= now) return false;

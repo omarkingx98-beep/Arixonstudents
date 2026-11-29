@@ -1,12 +1,20 @@
-import { FIRST_EXAM_ID, FIRST_EXAM_QUESTIONS, type QuestionWithKey } from './firstExamData.js';
-import { LITERARY_EXAM_ID, LITERARY_EXAM_QUESTIONS } from './literaryExamData.js';
+import { FIRST_EXAM_ID, FIRST_EXAM, FIRST_EXAM_QUESTIONS, type QuestionWithKey } from './firstExamData.js';
+import { LITERARY_EXAM_ID, LITERARY_EXAM, LITERARY_EXAM_QUESTIONS } from './literaryExamData.js';
 import { ISLAMIC_EXAM_ID, ISLAMIC_EXAM, ISLAMIC_EXAM_QUESTIONS } from './islamicExamData.js';
 import { CHEMISTRY_EXAM_ID, CHEMISTRY_EXAM, CHEMISTRY_EXAM_QUESTIONS } from './chemistryExamData.js';
+import {
+  LITERARY_BRANCH_EXAMS,
+  LITERARY_BRANCH_QUESTIONS_BY_EXAM,
+  ALL_LITERARY_BRANCH_QUESTIONS,
+} from './literaryBranchExamsData.js';
 
 export const SURAH_YUSUF_EXAM_ID = 'exam_1792050086667_12ri';
 
 export const SURAH_YUSUF_CORRECT_KEYS: Record<string, { correctAnswer: number; explanation?: string }> = {
-  'q_exam_1792050086667_12ri_1': { correctAnswer: 2, explanation: 'العبرة المستفادة هي أن الشدة يتبعها الفرج وأن الصبر عاقبته خير.' },
+  'q_exam_1792050086667_12ri_1': {
+    correctAnswer: 1,
+    explanation: 'العبرة المستفادة هي أن اشتداد المحنة قد يعقبه الفرج، مع التحلي بالصبر والأمل وحسن الظن بالله.',
+  },
   'q_exam_1792050086667_12ri_2': { correctAnswer: 1, explanation: 'رأى يوسف عليه السلام أحد عشر كوكباً والشمس والقمر له ساجدين.' },
   'q_exam_1792050086667_12ri_3': { correctAnswer: 2, explanation: 'المقصود بالسجود في الرؤيا إخوته الأحد عشر ووالداه يعقوب وأمه.' },
   'q_exam_1792050086667_12ri_4': { correctAnswer: 1, explanation: 'خاف يعقوب عليه السلام أن يحسدوه ويكيدوا له كيداً.' },
@@ -31,8 +39,10 @@ export const SURAH_YUSUF_CORRECT_KEYS: Record<string, { correctAnswer: number; e
 export type { QuestionWithKey };
 export {
   FIRST_EXAM_ID,
+  FIRST_EXAM,
   FIRST_EXAM_QUESTIONS,
   LITERARY_EXAM_ID,
+  LITERARY_EXAM,
   LITERARY_EXAM_QUESTIONS,
   ISLAMIC_EXAM_ID,
   ISLAMIC_EXAM,
@@ -40,4 +50,7 @@ export {
   CHEMISTRY_EXAM_ID,
   CHEMISTRY_EXAM,
   CHEMISTRY_EXAM_QUESTIONS,
+  LITERARY_BRANCH_EXAMS,
+  LITERARY_BRANCH_QUESTIONS_BY_EXAM,
+  ALL_LITERARY_BRANCH_QUESTIONS,
 };

@@ -4,6 +4,17 @@ import {
   CHEMISTRY_EXAM_ID,
   CHEMISTRY_EXAM,
   CHEMISTRY_EXAM_QUESTIONS,
+  FIRST_EXAM_ID,
+  FIRST_EXAM,
+  FIRST_EXAM_QUESTIONS,
+  LITERARY_EXAM_ID,
+  LITERARY_EXAM,
+  LITERARY_EXAM_QUESTIONS,
+  ISLAMIC_EXAM_ID,
+  ISLAMIC_EXAM,
+  ISLAMIC_EXAM_QUESTIONS,
+  LITERARY_BRANCH_EXAMS,
+  LITERARY_BRANCH_QUESTIONS_BY_EXAM,
   SURAH_YUSUF_EXAM_ID,
   SURAH_YUSUF_CORRECT_KEYS,
 } from './examData.js';
@@ -160,8 +171,13 @@ export async function handleOfflinePackageRequest(params: {
     }
   }
 
-  if (!examDocData && examId === CHEMISTRY_EXAM_ID) {
-    examDocData = { ...CHEMISTRY_EXAM };
+  const builtinLiteraryExam = LITERARY_BRANCH_EXAMS.find((e) => e.id === examId);
+  if (!examDocData) {
+    if (examId === CHEMISTRY_EXAM_ID) examDocData = { ...CHEMISTRY_EXAM };
+    else if (examId === FIRST_EXAM_ID) examDocData = { ...FIRST_EXAM };
+    else if (examId === LITERARY_EXAM_ID) examDocData = { ...LITERARY_EXAM };
+    else if (examId === ISLAMIC_EXAM_ID) examDocData = { ...ISLAMIC_EXAM };
+    else if (builtinLiteraryExam) examDocData = { ...builtinLiteraryExam };
   }
 
   if (!examDocData) {
@@ -191,7 +207,7 @@ export async function handleOfflinePackageRequest(params: {
     };
   }
 
-  if (examDocData.allowOffline !== true) {
+  if (examDocData.allowOffline === false) {
     return {
       status: 403,
       body: {
@@ -277,9 +293,9 @@ export async function handleOfflinePackageRequest(params: {
             examId === CHEMISTRY_EXAM_ID ? CHEMISTRY_EXAM_QUESTIONS.find((cq) => cq.id === qDoc.id) : undefined;
 
           const parsedCorrect =
+            (yusufOverride ? parseCorrectAnswerIndex(yusufOverride.correctAnswer, options) : null) ??
             parseCorrectAnswerIndex(keyData?.correctAnswer, options) ??
             parseCorrectAnswerIndex(qData.correctAnswer, options) ??
-            (yusufOverride ? parseCorrectAnswerIndex(yusufOverride.correctAnswer, options) : null) ??
             (chemFallback ? chemFallback.correctAnswer : null);
 
           if (parsedCorrect === null) continue;
@@ -293,7 +309,7 @@ export async function handleOfflinePackageRequest(params: {
             optionIds: options.map((_, oi) => `opt_${oi}`),
             difficulty: qData.difficulty || 'medium',
             source: qData.source || 'أريكسون',
-            points: typeof qData.points === 'number' ? qData.points : 10,
+            points: examId === LITERARY_EXAM_ID ? 5 : (typeof qData.points === 'number' ? qData.points : 10),
             questionType: qData.questionType || 'multiple_choice',
             media: qData.media || undefined,
           });
@@ -343,9 +359,9 @@ export async function handleOfflinePackageRequest(params: {
             examId === CHEMISTRY_EXAM_ID ? CHEMISTRY_EXAM_QUESTIONS.find((cq) => cq.id === item.id) : undefined;
 
           const parsedCorrect =
+            (yusufOverride ? parseCorrectAnswerIndex(yusufOverride.correctAnswer, options) : null) ??
             parseCorrectAnswerIndex(keyData?.correctAnswer, options) ??
             parseCorrectAnswerIndex(qData.correctAnswer, options) ??
-            (yusufOverride ? parseCorrectAnswerIndex(yusufOverride.correctAnswer, options) : null) ??
             (chemFallback ? chemFallback.correctAnswer : null);
 
           if (parsedCorrect === null) continue;
@@ -359,7 +375,7 @@ export async function handleOfflinePackageRequest(params: {
             optionIds: options.map((_, oi) => `opt_${oi}`),
             difficulty: qData.difficulty || 'medium',
             source: qData.source || 'أريكسون',
-            points: typeof qData.points === 'number' ? qData.points : 10,
+            points: examId === LITERARY_EXAM_ID ? 5 : (typeof qData.points === 'number' ? qData.points : 10),
             questionType: qData.questionType || 'multiple_choice',
             media: qData.media || undefined,
           });
@@ -380,18 +396,29 @@ export async function handleOfflinePackageRequest(params: {
     }
   }
 
-  if (questionsOut.length === 0 && examId === CHEMISTRY_EXAM_ID) {
-    for (const q of CHEMISTRY_EXAM_QUESTIONS) {
+  if (questionsOut.length === 0) {
+    const builtinQuestions =
+      examId === CHEMISTRY_EXAM_ID
+        ? CHEMISTRY_EXAM_QUESTIONS
+        : examId === FIRST_EXAM_ID
+          ? FIRST_EXAM_QUESTIONS
+          : examId === LITERARY_EXAM_ID
+            ? LITERARY_EXAM_QUESTIONS
+            : examId === ISLAMIC_EXAM_ID
+              ? ISLAMIC_EXAM_QUESTIONS
+              : LITERARY_BRANCH_QUESTIONS_BY_EXAM[examId] || [];
+
+    for (const q of builtinQuestions) {
       questionsOut.push({
         id: q.id,
-        examId: q.examId,
+        examId: q.examId || examId,
         order: q.order,
         questionText: q.questionText,
         options: q.options,
         optionIds: q.options.map((_, oi) => `opt_${oi}`),
         difficulty: q.difficulty,
         source: q.source,
-        points: q.points,
+        points: examId === LITERARY_EXAM_ID ? 5 : q.points,
         questionType: q.questionType,
       });
       answerKeys[q.id] = {

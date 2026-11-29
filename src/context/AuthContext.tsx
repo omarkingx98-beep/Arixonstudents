@@ -34,7 +34,7 @@ interface AuthContextType {
   signInWithEmail: (email: string, password: string) => Promise<void>;
   signUpWithEmail: (email: string, password: string) => Promise<void>;
   sendPasswordReset: (email: string) => Promise<void>;
-  linkPassword: (password: string) => Promise<void>;
+  linkPassword: (password: string, currentPassword?: string) => Promise<void>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   setProfileOptimistic: (profile: UserProfile) => void;
@@ -163,13 +163,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const linkPasswordHandler = async (password: string) => {
+  const linkPasswordHandler = async (password: string, currentPassword?: string) => {
     if (!user) {
       throw new Error('يجب تسجيل الدخول أولاً.');
     }
     try {
       setError(null);
-      await linkPasswordToAccount(user, password);
+      await linkPasswordToAccount(user, password, currentPassword);
       // Refresh user state
       if (auth.currentUser) {
         setUser({ ...auth.currentUser });

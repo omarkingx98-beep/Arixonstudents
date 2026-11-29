@@ -118,6 +118,54 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "userId", "text", "completed", "createdAt"]
+    },
+    "ForumPost": {
+      "title": "Forum Post",
+      "description": "Student subject Q&A question or study discussion post.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "subject": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "likesCount": { "type": "number" },
+        "repliesCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorId", "subject", "title", "body", "createdAt"]
+    },
+    "DuelChallenge": {
+      "title": "1v1 Duel Challenge",
+      "description": "Head-to-head challenge between two students on an exam.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "challengerId": { "type": "string" },
+        "opponentId": { "type": "string" },
+        "examId": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "active", "completed", "declined"] },
+        "challengerScore": { "type": "number" },
+        "opponentScore": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "challengerId", "opponentId", "examId", "status", "createdAt"]
+    },
+    "StudyPlanItem": {
+      "title": "Study Plan Item",
+      "description": "Scheduled study session in student smart study plan.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "subject": { "type": "string" },
+        "title": { "type": "string" },
+        "targetDate": { "type": "string" },
+        "durationMinutes": { "type": "number" },
+        "completed": { "type": "boolean" }
+      },
+      "required": ["id", "userId", "subject", "title", "targetDate", "completed"]
     }
   },
   "firestore": {
@@ -148,6 +196,18 @@
     "/adminAuditLogs/{logId}": {
       "schema": { "$ref": "#/entities/AdminAuditLog" },
       "description": "Audit trail of all administrative actions."
+    },
+    "/forumPosts/{postId}": {
+      "schema": { "$ref": "#/entities/ForumPost" },
+      "description": "Subject Q&A forum posts and discussions."
+    },
+    "/duels/{duelId}": {
+      "schema": { "$ref": "#/entities/DuelChallenge" },
+      "description": "1v1 friend duel challenges."
+    },
+    "/users/{userId}/studyPlan/{planId}": {
+      "schema": { "$ref": "#/entities/StudyPlanItem" },
+      "description": "Personal smart study plan schedule items."
     }
   }
 }

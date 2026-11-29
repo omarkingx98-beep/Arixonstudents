@@ -6,6 +6,7 @@ import {
   signInWithRedirect,
   getRedirectResult,
   reauthenticateWithPopup,
+  reauthenticateWithCredential,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
@@ -365,7 +366,11 @@ export function getActionErrorMessage(err: any): string {
  * Link an Email & Password credential to an existing user (e.g. Google user)
  * Re-authenticates with Google first if Firebase requires recent login.
  */
-export async function linkPasswordToAccount(user: User, password: string): Promise<void> {
+export async function linkPasswordToAccount(
+  user: User,
+  password: string,
+  currentPassword?: string
+): Promise<void> {
   if (!user.email) {
     throw new Error('لا يوجد بريد إلكتروني مرتبط بحسابك.');
   }
@@ -374,12 +379,41 @@ export async function linkPasswordToAccount(user: User, password: string): Promi
     throw new Error('يجب أن تتكون كلمة المرور من 6 أحرف أو أرقام على الأقل.');
   }
 
+  const hasPass = userHasPasswordProvider(user);
+  if (hasPass) {
+    if (!currentPassword || !currentPassword.trim()) {
+      throw new Error('يرجى إدخال كلمة المرور الحالية لتأكيد هويتك أولاً.');
+    }
+    try {
+      const currentCred = EmailAuthProvider.credential(user.email, currentPassword.trim());
+      await reauthenticateWithCredential(user, currentCred);
+      await updatePassword(user, cleanPassword);
+      return;
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+        throw new Error('كلمة المرور الحالية غير صحيحة.');
+      }
+      if (code === 'auth/weak-password') {
+        throw new Error('كلمة المرور الجديدة ضعيفة جداً (يجب أن تتكون من 6 أحرف على الأقل).');
+      }
+      if (code === 'auth/too-many-requests') {
+        throw new Error('تم تجاوز عدد المحاولات المسموح بها، حاول لاحقاً.');
+      }
+      throw new Error('تعذر تغيير كلمة المرور، يرجى التحقق من كلمة المرور الحالية والمحاولة مجدداً.');
+    }
+  }
+
   const credential = EmailAuthProvider.credential(user.email, cleanPassword);
   try {
     await linkWithCredential(user, credential);
   } catch (err: any) {
     console.error('[FirebaseAuthError] linkWithCredential code:', err?.code, err);
     if (err.code === 'auth/provider-already-linked') {
+      if (currentPassword && currentPassword.trim()) {
+        const currentCred = EmailAuthProvider.credential(user.email, currentPassword.trim());
+        await reauthenticateWithCredential(user, currentCred);
+      }
       await updatePassword(user, cleanPassword);
     } else if (err.code === 'auth/requires-recent-login') {
       try {

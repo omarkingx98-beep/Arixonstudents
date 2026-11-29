@@ -1,6 +1,5 @@
 import crypto from 'crypto';
 import { getApps } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
 import { firebaseAppConfig } from './config.js';
 import { getAdminFirestore } from './examGrader.js';
 
@@ -47,7 +46,7 @@ async function getGooglePublicCerts(): Promise<Record<string, string>> {
 }
 
 /**
- * Cryptographically verifies Firebase ID token via Admin SDK (if initialized with credentials)
+ * Cryptographically verifies Firebase ID token via Admin SDK (if initialized and supported in runtime)
  * or via Google X.509 RSA-SHA256 public certificate verification.
  */
 export async function verifyFirebaseBearerToken(authHeaderOrToken?: string | null): Promise<VerifiedAuthUser | null> {
@@ -60,9 +59,10 @@ export async function verifyFirebaseBearerToken(authHeaderOrToken?: string | nul
   // Ensure Admin SDK init attempted
   const { hasServiceAccount } = getAdminFirestore();
 
-  // 1. Try Firebase Admin SDK verification when apps exist & service account is configured
+  // 1. Try Firebase Admin SDK verification lazily when apps exist & service account is configured
   if (hasServiceAccount && getApps().length > 0) {
     try {
+      const { getAuth } = await import('firebase-admin/auth');
       const decoded = await getAuth().verifyIdToken(rawToken, false);
       const email = decoded.email?.toLowerCase().trim();
       const isPrimary = isPrimaryAdminEmail(email);

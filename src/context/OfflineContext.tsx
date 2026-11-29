@@ -89,14 +89,26 @@ async function syncClientSideFallbackIfNeeded(
       });
 
       const pubRef = doc(db, 'publicProfiles', uid);
+      const uSnapAfter = await getDoc(userDocRef).catch(() => null);
+      const uAfter = uSnapAfter?.exists() ? (uSnapAfter.data() as any) : null;
       const pubSnap = await getDoc(pubRef);
       const curPoints = pubSnap.exists() ? pubSnap.data().totalPoints || 0 : 0;
+      const curWeekly = pubSnap.exists() ? pubSnap.data().weeklyPoints || 0 : 0;
+      const curMonthly = pubSnap.exists() ? pubSnap.data().monthlyPoints || 0 : 0;
+      const curExams = pubSnap.exists() ? pubSnap.data().examsCompleted || 0 : 0;
+      const curCorrect = pubSnap.exists() ? pubSnap.data().correctAnswers || 0 : 0;
+      const curWrong = pubSnap.exists() ? pubSnap.data().wrongAnswers || 0 : 0;
       await setDoc(
         pubRef,
         {
-          totalPoints: curPoints + gradedAttempt.pointsEarned,
-          points: curPoints + gradedAttempt.pointsEarned,
-          examsCompleted: (pubSnap.exists() ? pubSnap.data().examsCompleted || 0 : 0) + 1,
+          uid,
+          totalPoints: uAfter ? Number(uAfter.totalPoints || 0) : curPoints + gradedAttempt.pointsEarned,
+          points: uAfter ? Number(uAfter.totalPoints || 0) : curPoints + gradedAttempt.pointsEarned,
+          weeklyPoints: uAfter ? Number(uAfter.weeklyPoints || 0) : curWeekly + gradedAttempt.pointsEarned,
+          monthlyPoints: uAfter ? Number(uAfter.monthlyPoints || 0) : curMonthly + gradedAttempt.pointsEarned,
+          examsCompleted: uAfter ? Number(uAfter.examsCompleted || 0) : curExams + 1,
+          correctAnswers: uAfter ? Number(uAfter.correctAnswers || 0) : curCorrect + (gradedAttempt.correctCount || 0),
+          wrongAnswers: uAfter ? Number(uAfter.wrongAnswers || 0) : curWrong + (gradedAttempt.wrongCount || 0),
           updatedAt: new Date().toISOString(),
         },
         { merge: true }
@@ -562,7 +574,7 @@ export const OfflineProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     if (user?.uid && navigator.onLine) {
-      void syncNow(false);
+      void syncNow(true);
     }
 
     return () => {

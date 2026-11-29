@@ -989,6 +989,7 @@ export async function gradeAndSubmitExam(params: {
   };
 
   let writeSucceeded = false;
+  let profileSyncSucceeded = false;
   if (hasServiceAccount && db) {
     try {
       await withTimeout(
@@ -1069,6 +1070,7 @@ export async function gradeAndSubmitExam(params: {
               wrongAnswers: Math.max(0, currentWrong + deltaWrong),
               updatedAt: nowIso,
             }, { merge: true });
+            profileSyncSucceeded = true;
           }
 
           transaction.set(attemptRef, updatedAttempt, { merge: true });
@@ -1082,14 +1084,21 @@ export async function gradeAndSubmitExam(params: {
     }
   }
 
-  // REST fallback to update attempt if Admin SDK is unavailable
+  // REST fallback to update attempt + users + publicProfiles if Admin SDK is unavailable
   if (!writeSucceeded && params.idToken) {
     try {
       const patchOk = await patchRestDoc(`attempts/${attemptId}`, {
         userId,
         examId,
+        examTitle: updatedAttempt.examTitle,
+        examSubject: updatedAttempt.examSubject,
+        lesson: updatedAttempt.lesson,
+        totalPoints: updatedAttempt.totalPoints,
+        questionCount: totalQuestions,
         source: effectiveSource,
         status: 'submitted',
+        pendingReason: null,
+        startedAt: updatedAttempt.startedAt,
         submittedAt: updatedAttempt.submittedAt,
         score: scorePercent,
         correctCount,
@@ -1101,12 +1110,13 @@ export async function gradeAndSubmitExam(params: {
         answeredCount,
         durationUsed,
         durationSeconds: durationUsed,
-        pointsEarned: pointsAwarded,
+        pointsEarned: (forceRegrade || isSelfHealingRegrade) ? pointsCalculated : pointsAwarded,
         flagged,
         overtimeExceeded,
         versionMismatch,
         clientExamVersion,
         serverExamVersion,
+        examVersion: serverExamVersion,
         answers: effectiveAnswers,
         reviews,
       }, params.idToken);
@@ -1114,13 +1124,69 @@ export async function gradeAndSubmitExam(params: {
         writeSucceeded = true;
         console.log(`[ExamGrader] Attempt ${attemptId} successfully updated via authenticated REST API.`);
       }
+
+      // Also sync users/{userId} and publicProfiles/{userId} via REST when Admin SDK is absent
+      if (writeSucceeded && !profileSyncSucceeded && !forceRegrade) {
+        try {
+          const uData = await getRestDoc(`users/${userId}`, params.idToken);
+          if (uData) {
+            const completedList: string[] = Array.isArray(uData.completedExamIds) ? uData.completedExamIds : [];
+            const alreadyCredited = completedList.includes(examId);
+            if (!alreadyCredited && (isFirstCompletion || isSelfHealingRegrade)) {
+              const ptsAdd = pointsCalculated;
+              const nextTotal = Math.max(0, Number(uData.totalPoints || 0) + ptsAdd);
+              const nextWeekly = Math.max(0, Number(uData.weeklyPoints || 0) + ptsAdd);
+              const nextMonthly = Math.max(0, Number(uData.monthlyPoints || 0) + ptsAdd);
+              const nextExams = Math.max(1, Number(uData.examsCompleted || 0) + 1);
+              const nextCorrect = Math.max(0, Number(uData.correctAnswers || 0) + correctCount);
+              const nextWrong = Math.max(0, Number(uData.wrongAnswers || 0) + wrongCount);
+              const nextCompleted = [...completedList, examId];
+
+              const userPatchOk = await patchRestDoc(`users/${userId}`, {
+                totalPoints: nextTotal,
+                weeklyPoints: nextWeekly,
+                monthlyPoints: nextMonthly,
+                examsCompleted: nextExams,
+                correctAnswers: nextCorrect,
+                wrongAnswers: nextWrong,
+                completedExamIds: nextCompleted,
+                updatedAt: nowIso,
+                lastActiveAt: nowIso,
+              }, params.idToken);
+
+              const pubPatchOk = await patchRestDoc(`publicProfiles/${userId}`, {
+                uid: userId,
+                totalPoints: nextTotal,
+                points: nextTotal,
+                weeklyPoints: nextWeekly,
+                monthlyPoints: nextMonthly,
+                examsCompleted: nextExams,
+                correctAnswers: nextCorrect,
+                wrongAnswers: nextWrong,
+                updatedAt: nowIso,
+              }, params.idToken);
+
+              if (userPatchOk && pubPatchOk) {
+                profileSyncSucceeded = true;
+                pointsAwarded = ptsAdd;
+                updatedAttempt.pointsEarned = ptsAdd;
+                isFirstCompletion = true;
+              }
+            } else {
+              profileSyncSucceeded = true;
+            }
+          }
+        } catch (restProfileErr: any) {
+          console.warn('[ExamGrader] REST profile sync notice:', restProfileErr?.message);
+        }
+      }
     } catch (restPatchErr: any) {
       console.warn('[ExamGrader] REST patch error for attempt:', restPatchErr?.message);
     }
   }
 
   const elapsed = Date.now() - startTime;
-  console.log(`[ExamGrader] Grading completed in ${elapsed}ms: score=${scorePercent}%, correct=${correctCount}, wrong=${wrongCount}, unanswered=${unansweredCount}, points=${pointsAwarded}, serverWrite=${writeSucceeded}`);
+  console.log(`[ExamGrader] Grading completed in ${elapsed}ms: score=${scorePercent}%, correct=${correctCount}, wrong=${wrongCount}, unanswered=${unansweredCount}, points=${pointsAwarded}, serverWrite=${writeSucceeded}, profileSync=${profileSyncSucceeded}`);
 
     return {
       ok: true,
@@ -1131,7 +1197,7 @@ export async function gradeAndSubmitExam(params: {
       reviews,
       pointsAwarded,
       isFirstCompletion,
-      requiresClientSync: !writeSucceeded,
+      requiresClientSync: !(writeSucceeded && profileSyncSucceeded),
     };
   } catch (unexpectedErr: any) {
     console.error(`[ExamGrader 500 ERROR] code=FIRESTORE_ERROR, message="${unexpectedErr?.message || 'Internal Grader Error'}", step="${currentStep}", examId="${params.clientAttemptData?.examId || 'unknown'}", attemptId="${attemptId}", uid="${userId}", line="api/_lib/examGrader.ts:575"`, unexpectedErr?.stack || unexpectedErr);

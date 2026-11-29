@@ -1496,26 +1496,17 @@ export async function submitExamAttempt(
   // (د) Step D Diagnostic Log: Attempt status and breakdown after submission
   console.log(`[ExamSubmission] Step D: Attempt status after submission: status=${gradedAttempt.status}, score=${gradedAttempt.score}%, correct=${gradedAttempt.correctCount}, wrong=${gradedAttempt.wrongCount}, unanswered=${gradedAttempt.unansweredCount}, pointsEarned=${gradedAttempt.pointsEarned}`);
 
-  // Non-blocking best-effort client sync if requiresClientSync (so student is never kept waiting)
+  // Best-effort client sync if server could not complete all writes (awaited briefly so profile & leaderboard refresh immediately)
   if (serverResult.requiresClientSync) {
-    (async () => {
+    await (async () => {
       try {
         const attemptDocRef = doc(db, 'attempts', attemptId);
-        await updateDoc(attemptDocRef, {
+        await setDoc(attemptDocRef, {
+          ...gradedAttempt,
           status: 'submitted',
-          submittedAt: gradedAttempt.submittedAt,
-          score: gradedAttempt.score,
-          correctCount: gradedAttempt.correctCount,
-          correctAnswers: gradedAttempt.correctAnswers,
-          wrongCount: gradedAttempt.wrongCount,
-          wrongAnswers: gradedAttempt.wrongAnswers,
-          unansweredCount: gradedAttempt.unansweredCount,
-          unanswered: gradedAttempt.unanswered,
-          pointsEarned: gradedAttempt.pointsEarned,
-          durationSeconds: gradedAttempt.durationSeconds,
-          durationUsed: gradedAttempt.durationUsed,
+          pendingReason: null,
           reviews,
-        });
+        }, { merge: true });
       } catch (syncErr: any) {
         console.warn('[ExamSubmission] Client attempt sync notice:', syncErr?.message);
       }
@@ -1523,19 +1514,28 @@ export async function submitExamAttempt(
       if (serverResult.isFirstCompletion && gradedAttempt.pointsEarned > 0) {
         try {
           const userDocRef = doc(db, 'users', userId);
+          let syncedUserTotals: any = null;
           await runTransaction(db, async (transaction) => {
             const uSnap = await transaction.get(userDocRef);
             if (uSnap.exists()) {
-              const uData = uSnap.data() as UserProfile;
-              transaction.update(userDocRef, {
+              const uData = uSnap.data() as UserProfile & { completedExamIds?: string[] };
+              const completedList = Array.isArray(uData.completedExamIds) ? uData.completedExamIds : [];
+              if (completedList.includes(gradedAttempt.examId)) {
+                syncedUserTotals = uData;
+                return;
+              }
+              const nextTotals = {
                 totalPoints: (uData.totalPoints || 0) + gradedAttempt.pointsEarned,
                 weeklyPoints: (uData.weeklyPoints || 0) + gradedAttempt.pointsEarned,
                 monthlyPoints: (uData.monthlyPoints || 0) + gradedAttempt.pointsEarned,
                 examsCompleted: (uData.examsCompleted || 0) + 1,
-                correctAnswers: (uData.correctAnswers || 0) + gradedAttempt.correctCount,
-                wrongAnswers: (uData.wrongAnswers || 0) + gradedAttempt.wrongCount,
+                correctAnswers: (uData.correctAnswers || 0) + (gradedAttempt.correctCount || 0),
+                wrongAnswers: (uData.wrongAnswers || 0) + (gradedAttempt.wrongCount || 0),
+                completedExamIds: [...completedList, gradedAttempt.examId],
                 updatedAt: new Date().toISOString(),
-              });
+              };
+              syncedUserTotals = nextTotals;
+              transaction.update(userDocRef, nextTotals);
             }
           });
 
@@ -1543,9 +1543,14 @@ export async function submitExamAttempt(
           const pubSnap = await getDoc(pubRef);
           const curPoints = pubSnap.exists() ? (pubSnap.data().totalPoints || 0) : 0;
           await setDoc(pubRef, {
-            totalPoints: curPoints + gradedAttempt.pointsEarned,
-            points: curPoints + gradedAttempt.pointsEarned,
-            examsCompleted: (pubSnap.exists() ? (pubSnap.data().examsCompleted || 0) : 0) + 1,
+            uid: userId,
+            totalPoints: syncedUserTotals ? Number(syncedUserTotals.totalPoints || 0) : curPoints + gradedAttempt.pointsEarned,
+            points: syncedUserTotals ? Number(syncedUserTotals.totalPoints || 0) : curPoints + gradedAttempt.pointsEarned,
+            weeklyPoints: syncedUserTotals ? Number(syncedUserTotals.weeklyPoints || 0) : ((pubSnap.exists() ? pubSnap.data().weeklyPoints || 0 : 0) + gradedAttempt.pointsEarned),
+            monthlyPoints: syncedUserTotals ? Number(syncedUserTotals.monthlyPoints || 0) : ((pubSnap.exists() ? pubSnap.data().monthlyPoints || 0 : 0) + gradedAttempt.pointsEarned),
+            examsCompleted: syncedUserTotals ? Number(syncedUserTotals.examsCompleted || 0) : ((pubSnap.exists() ? (pubSnap.data().examsCompleted || 0) : 0) + 1),
+            correctAnswers: syncedUserTotals ? Number(syncedUserTotals.correctAnswers || 0) : ((pubSnap.exists() ? pubSnap.data().correctAnswers || 0 : 0) + (gradedAttempt.correctCount || 0)),
+            wrongAnswers: syncedUserTotals ? Number(syncedUserTotals.wrongAnswers || 0) : ((pubSnap.exists() ? pubSnap.data().wrongAnswers || 0 : 0) + (gradedAttempt.wrongCount || 0)),
             updatedAt: new Date().toISOString(),
           }, { merge: true });
         } catch (ptsErr: any) {

@@ -997,19 +997,20 @@ export async function fetchLeaderboard(
         pubCol,
         where('branch', '==', branchFilter),
         orderBy(pointsField, 'desc'),
-        limit(50)
+        limit(80)
       );
     } else {
       q = query(
         pubCol,
         orderBy(pointsField, 'desc'),
-        limit(50)
+        limit(80)
       );
     }
 
     const snapshot = await getDocs(q);
     const seenUids = new Set<string>();
-    const entries: LeaderboardEntry[] = [];
+    const bestByUsername = new Map<string, LeaderboardEntry & { branch?: string }>();
+    const rawEntries: Array<LeaderboardEntry & { branch?: string }> = [];
 
     snapshot.forEach((docSnapshot) => {
       const data = docSnapshot.data() as any;
@@ -1018,21 +1019,38 @@ export async function fetchLeaderboard(
         return;
       }
       seenUids.add(entryUid);
-      const points = data[pointsField] ?? data.totalPoints ?? 0;
+      const rawUsername = String(data.username || '').trim();
+      const normUsername = String(data.usernameLower || rawUsername).trim().toLowerCase();
+      const points = Number(data[pointsField] ?? data.totalPoints ?? 0) || 0;
 
-      // Include users with rank, points and branch info
-      entries.push({
+      const item: LeaderboardEntry & { branch?: string } = {
         uid: entryUid,
-        username: data.username || 'طالب',
-        displayName: data.displayName || data.username || 'طالب أريكسون',
+        username: rawUsername || 'طالب',
+        displayName: data.displayName || rawUsername || 'طالب أريكسون',
         photoURL: data.photoURL,
-        points: Number(points) || 0,
+        points,
         rank: 0,
         branch: data.branch || 'علمي',
-      } as LeaderboardEntry & { branch?: string });
+      };
+
+      if (normUsername && normUsername !== 'طالب' && normUsername !== 'student') {
+        const existing = bestByUsername.get(normUsername);
+        if (existing) {
+          if (item.points > existing.points) {
+            bestByUsername.set(normUsername, item);
+          }
+          return;
+        }
+        bestByUsername.set(normUsername, item);
+      } else {
+        rawEntries.push(item);
+      }
     });
 
-    entries.sort((a, b) => b.points - a.points);
+    const entries = [...bestByUsername.values(), ...rawEntries]
+      .sort((a, b) => b.points - a.points)
+      .slice(0, 50);
+
     entries.forEach((entry, idx) => {
       entry.rank = idx + 1;
     });

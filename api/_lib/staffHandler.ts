@@ -1,8 +1,13 @@
 import { getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { firebaseAppConfig } from './config.js';
 import { getRestDoc, patchRestDoc, getRestCollection } from './firestoreRest.js';
+
+async function getAdminAuthLazy() {
+  ensureAdminApp();
+  const mod = await import('firebase-admin/auth');
+  return mod.getAuth();
+}
 
 // Owner emails list
 export function getOwnerEmails(): string[] {
@@ -80,7 +85,7 @@ export async function handleStaffAction(
       }
 
       try {
-        const auth = getAuth();
+        const auth = await getAdminAuthLazy();
         const userRecord = await auth.getUser(caller.uid);
         
         // Update custom claims
@@ -170,7 +175,7 @@ export async function handleStaffAction(
       }
 
       try {
-        const auth = getAuth();
+        const auth = await getAdminAuthLazy();
         const targetUser = await auth.getUser(targetUid);
         if (!targetUser) {
           return { status: 404, data: { error: 'المستخدم المطلوب غير موجود في سجلات النظام.' } };
@@ -264,7 +269,7 @@ export async function handleStaffAction(
       }
 
       try {
-        const auth = getAuth();
+        const auth = await getAdminAuthLazy();
         const targetUser = await auth.getUser(targetUid);
 
         // Reset custom claims
@@ -352,7 +357,7 @@ export async function handleStaffAction(
       }
 
       try {
-        const auth = getAuth();
+        const auth = await getAdminAuthLazy();
         let user: any = null;
         if (query.includes('@')) {
           try {

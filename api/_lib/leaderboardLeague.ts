@@ -1,6 +1,22 @@
 import { getAdminFirestore } from './examGrader.js';
-import { getRestCollection, getRestDoc, patchRestDoc, queryRestByField } from './firestoreRest.js';
+import { getRestCollectionStatus, getRestDoc, patchRestDoc } from './firestoreRest.js';
 import type { VerifiedAuthUser } from './authVerify.js';
+
+type DocRow = { id: string; data: Record<string, any> };
+
+const SERVER_LEADERBOARD_CACHE_TTL_MS = 120_000; // 2 minutes fresh cache across all tabs/users
+
+interface LeaderboardBaseCache {
+  docs: DocRow[];
+  fetchedAt: number;
+}
+
+let cachedUserBase: LeaderboardBaseCache | null = null;
+let inFlightUserBasePromise: Promise<{ docs: DocRow[]; ok: boolean; quotaExceeded: boolean; fromCache: boolean }> | null = null;
+
+export function invalidateServerLeaderboardCache() {
+  cachedUserBase = null;
+}
 
 function normalizeCity(raw?: string | null): string {
   const c = String(raw || '').trim();
@@ -28,6 +44,120 @@ function isStaffOrHidden(u: Record<string, any>): boolean {
   return false;
 }
 
+function isQuotaError(err: any): boolean {
+  const msg = String(err?.message || err || '').toLowerCase();
+  const code = String(err?.code || '').toLowerCase();
+  return (
+    code === '8' ||
+    code.includes('resource-exhausted') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('quota') ||
+    msg.includes('429')
+  );
+}
+
+async function loadBaseStudentDocs(idToken?: string): Promise<{
+  docs: DocRow[];
+  ok: boolean;
+  quotaExceeded: boolean;
+  fromCache: boolean;
+}> {
+  const now = Date.now();
+  if (cachedUserBase && cachedUserBase.docs.length > 0 && now - cachedUserBase.fetchedAt < SERVER_LEADERBOARD_CACHE_TTL_MS) {
+    return { docs: cachedUserBase.docs, ok: true, quotaExceeded: false, fromCache: true };
+  }
+
+  if (inFlightUserBasePromise) {
+    return inFlightUserBasePromise;
+  }
+
+  inFlightUserBasePromise = (async () => {
+    const { db, hasServiceAccount } = getAdminFirestore();
+    let userDocs: DocRow[] = [];
+    let quotaHit = false;
+    let fetchSucceeded = false;
+
+    if (hasServiceAccount && db) {
+      try {
+        // Read top students ordered by totalPoints (automatic single-field index, max 250 reads, cached 2m)
+        const uSnap = await db.collection('users').orderBy('totalPoints', 'desc').limit(250).get();
+        userDocs = uSnap.docs.map((d) => ({ id: d.id, data: d.data() }));
+        fetchSucceeded = true;
+      } catch (err: any) {
+        if (isQuotaError(err)) quotaHit = true;
+        console.warn('[LeaderboardLeague] SA ordered fetch failed:', err?.message);
+        try {
+          const fallbackSnap = await db.collection('users').limit(250).get();
+          userDocs = fallbackSnap.docs.map((d) => ({ id: d.id, data: d.data() }));
+          fetchSucceeded = true;
+        } catch (err2: any) {
+          if (isQuotaError(err2)) quotaHit = true;
+          console.warn('[LeaderboardLeague] SA fallback fetch failed:', err2?.message);
+        }
+      }
+    }
+
+    // Also try publicProfiles via Admin SDK if users returned empty (not failed) or unavailable
+    if (userDocs.length === 0 && hasServiceAccount && db && !quotaHit) {
+      try {
+        const pSnap = await db.collection('publicProfiles').limit(250).get();
+        if (!pSnap.empty) {
+          userDocs = pSnap.docs.map((d) => ({ id: d.id, data: d.data() }));
+          fetchSucceeded = true;
+        }
+      } catch (err: any) {
+        if (isQuotaError(err)) quotaHit = true;
+      }
+    }
+
+    // REST API fallback (max 1 page of 250 docs so we never waste quota)
+    if (userDocs.length === 0 && idToken) {
+      const usersRest = await getRestCollectionStatus('users', idToken, 1, 250);
+      if (usersRest.status === 429) quotaHit = true;
+      if (usersRest.docs.length > 0) {
+        userDocs = usersRest.docs;
+        fetchSucceeded = true;
+      } else {
+        if (usersRest.ok) fetchSucceeded = true;
+        const pubRest = await getRestCollectionStatus('publicProfiles', idToken, 1, 250);
+        if (pubRest.status === 429) quotaHit = true;
+        if (pubRest.docs.length > 0) {
+          userDocs = pubRest.docs;
+          fetchSucceeded = true;
+        } else if (pubRest.ok) {
+          fetchSucceeded = true;
+        }
+      }
+    }
+
+    if (userDocs.length > 0) {
+      cachedUserBase = { docs: userDocs, fetchedAt: Date.now() };
+      return { docs: userDocs, ok: true, quotaExceeded: false, fromCache: false };
+    }
+
+    // If upstream failed or quota hit, serve stale non-empty cache if available!
+    if (cachedUserBase && cachedUserBase.docs.length > 0) {
+      return {
+        docs: cachedUserBase.docs,
+        ok: true,
+        quotaExceeded: quotaHit,
+        fromCache: true,
+      };
+    }
+
+    return {
+      docs: [],
+      ok: fetchSucceeded && !quotaHit,
+      quotaExceeded: quotaHit,
+      fromCache: false,
+    };
+  })().finally(() => {
+    inFlightUserBasePromise = null;
+  });
+
+  return inFlightUserBasePromise;
+}
+
 export async function handleLeaderboardRequest(params: {
   period?: string;
   branch?: string;
@@ -45,69 +175,28 @@ export async function handleLeaderboardRequest(params: {
     return { status: 401, body: { ok: false, message: 'يرجى تسجيل الدخول.' } };
   }
 
-  const { db, hasServiceAccount } = getAdminFirestore();
+  const baseResult = await loadBaseStudentDocs(params.idToken);
+  const userDocs = baseResult.docs;
 
-  let userDocs: Array<{ id: string; data: Record<string, any> }> = [];
-  let attemptDocs: Array<{ id: string; data: Record<string, any> }> = [];
-  let attemptsQueryAuthoritative = false;
-
-  if (hasServiceAccount && db) {
-    try {
-      const [uSnap, aSnap] = await Promise.all([
-        db.collection('users').limit(400).get(),
-        period === 'all'
-          ? Promise.resolve(null)
-          : db.collection('attempts').where('status', '==', 'submitted').limit(1000).get().catch(() => null),
-      ]);
-      userDocs = uSnap.docs.map((d) => ({ id: d.id, data: d.data() }));
-      if (aSnap) {
-        attemptDocs = aSnap.docs.map((d) => ({ id: d.id, data: d.data() }));
-        attemptsQueryAuthoritative = aSnap.size < 1000;
-      }
-    } catch (err: any) {
-      console.warn('[LeaderboardLeague] SA fetch failed:', err?.message);
-    }
-  }
-
-  if (userDocs.length === 0 && params.idToken) {
-    userDocs = await getRestCollection('users', params.idToken).catch(() => []);
-    if (userDocs.length === 0) {
-      userDocs = await getRestCollection('publicProfiles', params.idToken).catch(() => []);
-    }
-  }
-
-  if (period !== 'all' && attemptDocs.length === 0 && params.idToken) {
-    attemptDocs = await getRestCollection('attempts', params.idToken).catch(() => []);
-    if (attemptDocs.length === 0) {
-      attemptDocs = await queryRestByField('attempts', 'userId', params.authUser.uid, params.idToken, 100).catch(
-        () => []
-      );
-    }
+  // CRITICAL: Do NOT return 200 { ok: true, entries: [] } when Firestore failed or hit 429 quota!
+  if (userDocs.length === 0 && !baseResult.ok) {
+    return {
+      status: 503,
+      body: {
+        ok: false,
+        code: baseResult.quotaExceeded ? 'FIRESTORE_QUOTA_EXCEEDED' : 'FIRESTORE_UNAVAILABLE',
+        quotaExceeded: baseResult.quotaExceeded,
+        message: 'تعذر جلب الترتيب المباشر مؤقتاً بسبب ضغط على قاعدة البيانات.',
+        rankings: [],
+        entries: [],
+        league: [],
+        leagueCities: [],
+      },
+    };
   }
 
   const nowMs = Date.now();
   const windowMs = period === 'weekly' ? 7 * 86400000 : period === 'monthly' ? 30 * 86400000 : Infinity;
-
-  // Aggregate period points from submitted attempts in window when period != 'all'
-  const periodPointsByUid = new Map<string, number>();
-  const periodExamsByUid = new Map<string, Set<string>>();
-  if (period !== 'all' && attemptDocs.length > 0) {
-    for (const a of attemptDocs) {
-      const d = a.data;
-      if (d.status !== 'submitted' || !d.userId) continue;
-      const tsStr = d.submittedAt || d.startedAt;
-      const ts = tsStr ? new Date(tsStr).getTime() : 0;
-      if (!ts || nowMs - ts > windowMs) continue;
-      const uid = String(d.userId);
-      const pts = Number(d.pointsEarned || 0);
-      periodPointsByUid.set(uid, (periodPointsByUid.get(uid) || 0) + pts);
-      if (d.examId) {
-        const s = periodExamsByUid.get(uid) || new Set<string>();
-        s.add(String(d.examId));
-        periodExamsByUid.set(uid, s);
-      }
-    }
-  }
 
   // Deduplicate by uid and normalized username
   const seenUids = new Set<string>();
@@ -123,13 +212,14 @@ export async function handleLeaderboardRequest(params: {
     if (!uid || seenUids.has(uid) || isStaffOrHidden(u)) continue;
     seenUids.add(uid);
 
-    const uBranch = normalizeBranch(u.branch);
-    const totalPts = Number(u.totalPoints ?? u.points ?? 0);
+    const uBranch = normalizeBranch(u.branch || u.track);
+    const totalPts = Number(u.totalPoints ?? u.points ?? 0) || 0;
+    const examsCompleted = Number(u.examsCompleted || 0) || 0;
     const city = normalizeCity(u.city);
 
     // Build Governorate League across all active students matching optional branch filter
     if (branchFilter === 'all' || uBranch === branchFilter) {
-      if (city !== 'غير محدد') {
+      if (city !== 'غير محدد' && (totalPts > 0 || examsCompleted > 0)) {
         const cur = cityStats.get(city) || {
           city,
           totalPoints: 0,
@@ -148,28 +238,19 @@ export async function handleLeaderboardRequest(params: {
     }
 
     if (branchFilter !== 'all' && uBranch !== branchFilter) continue;
+    if (totalPts <= 0 && examsCompleted <= 0) continue;
 
     const lastActiveRaw = u.lastActiveAt || u.updatedAt || u.createdAt || '';
     const lastActiveMs = lastActiveRaw ? new Date(lastActiveRaw).getTime() : 0;
-    const isWithinWindow = lastActiveMs > 0 && nowMs - lastActiveMs <= windowMs;
+    const isWithinWindow = !lastActiveRaw || (lastActiveMs > 0 && nowMs - lastActiveMs <= windowMs);
 
     let points = totalPts;
     if (period === 'weekly') {
-      if (periodPointsByUid.has(uid)) {
-        points = periodPointsByUid.get(uid) || 0;
-      } else if (attemptsQueryAuthoritative) {
-        points = 0;
-      } else {
-        points = isWithinWindow ? Number(u.weeklyPoints ?? totalPts) : 0;
-      }
+      const wp = u.weeklyPoints !== undefined && u.weeklyPoints !== null ? Number(u.weeklyPoints) : totalPts;
+      points = isWithinWindow ? (wp > 0 ? wp : totalPts) : 0;
     } else if (period === 'monthly') {
-      if (periodPointsByUid.has(uid)) {
-        points = periodPointsByUid.get(uid) || 0;
-      } else if (attemptsQueryAuthoritative) {
-        points = 0;
-      } else {
-        points = isWithinWindow ? Number(u.monthlyPoints ?? totalPts) : 0;
-      }
+      const mp = u.monthlyPoints !== undefined && u.monthlyPoints !== null ? Number(u.monthlyPoints) : totalPts;
+      points = isWithinWindow ? (mp > 0 ? mp : totalPts) : 0;
     }
 
     const unameKey = String(u.username || uid).trim().toLowerCase();
@@ -177,15 +258,12 @@ export async function handleLeaderboardRequest(params: {
       uid,
       username: u.username || `user_${uid.slice(0, 6)}`,
       displayName: u.displayName || u.username || 'طالب توجيهي',
-      photoURL: u.photoURL || '',
+      photoURL: u.photoURL || u.avatar || '',
       branch: uBranch === 'other' ? 'علمي' : uBranch,
       city,
       points,
       totalPoints: totalPts,
-      examsCompleted:
-        period === 'all'
-          ? Number(u.examsCompleted || 0)
-          : periodExamsByUid.get(uid)?.size ?? (isWithinWindow ? Number(u.examsCompleted || 0) : 0),
+      examsCompleted,
       streakDays: Number(u.streakDays || 0),
       isCurrentUser: uid === params.authUser.uid,
     };
@@ -196,7 +274,15 @@ export async function handleLeaderboardRequest(params: {
     }
   }
 
-  const rankings = Array.from(bestByUsername.values())
+  let rankings = Array.from(bestByUsername.values());
+  if (period === 'weekly' || period === 'monthly') {
+    const activePeriod = rankings.filter((r) => r.points > 0);
+    if (activePeriod.length > 0) {
+      rankings = activePeriod;
+    }
+  }
+
+  rankings = rankings
     .sort((a, b) => b.points - a.points || b.totalPoints - a.totalPoints || b.examsCompleted - a.examsCompleted)
     .slice(0, 100)
     .map((item, idx) => ({ ...item, rank: idx + 1 }));
@@ -219,6 +305,8 @@ export async function handleLeaderboardRequest(params: {
       entries: rankings,
       league,
       leagueCities: league,
+      cachedFallback: baseResult.fromCache,
+      authoritativeEmpty: baseResult.ok && rankings.length === 0,
       generatedAt: new Date().toISOString(),
     },
   };

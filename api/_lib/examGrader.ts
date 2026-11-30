@@ -1160,6 +1160,12 @@ export async function gradeAndSubmitExam(params: {
             const pubRef = db.collection('publicProfiles').doc(userId);
             transaction.set(pubRef, {
               uid: userId,
+              displayName: uData.displayName || uData.username || 'طالب أريكسون',
+              username: uData.username || 'student',
+              track: uData.branch || 'علمي',
+              branch: uData.branch || 'علمي',
+              city: uData.city || '',
+              streakDays: nextStreakDays,
               totalPoints: Math.max(0, currentTotal + deltaPoints),
               points: Math.max(0, currentTotal + deltaPoints),
               weeklyPoints: Math.max(0, (uData.weeklyPoints || 0) + deltaPoints),
@@ -1178,6 +1184,7 @@ export async function gradeAndSubmitExam(params: {
         'WRITE_TRANSACTION'
       );
       writeSucceeded = true;
+      import('./leaderboardLeague.js').then((m) => m.invalidateServerLeaderboardCache?.()).catch(() => {});
 
       // Best-effort result notification in notifications collection (Bug #20)
       if (isFirstCompletion && db) {

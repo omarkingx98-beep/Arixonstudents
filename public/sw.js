@@ -19,19 +19,33 @@ const PRECACHE_ASSETS = Array.isArray(INJECTED_PRECACHE_ASSETS) && INJECTED_PREC
   ? INJECTED_PRECACHE_ASSETS
   : DEV_FALLBACK_ASSETS;
 
+function isCoreInstallAsset(assetUrl) {
+  return (
+    assetUrl === '/' ||
+    assetUrl === '/index.html' ||
+    assetUrl === '/manifest.json' ||
+    assetUrl === '/manifest.webmanifest' ||
+    assetUrl === '/favicon.ico' ||
+    assetUrl.startsWith('/icons/')
+  );
+}
+
+const CORE_INSTALL_ASSETS = PRECACHE_ASSETS.filter(isCoreInstallAsset);
+const BACKGROUND_WARM_ASSETS = PRECACHE_ASSETS.filter((url) => !isCoreInstallAsset(url));
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then(async (cache) => {
+      const targets = CORE_INSTALL_ASSETS.length > 0 ? CORE_INSTALL_ASSETS : DEV_FALLBACK_ASSETS;
       await Promise.all(
-        PRECACHE_ASSETS.map((assetUrl) =>
-          cache.add(new Request(assetUrl, { cache: 'reload' })).catch((err) => {
-            console.warn('[SW] Precache skip for', assetUrl, err?.message || err);
+        targets.map((assetUrl) =>
+          cache.add(new Request(assetUrl, { cache: 'default' })).catch((err) => {
+            console.warn('[SW] Core precache skip for', assetUrl, err?.message || err);
           })
         )
       );
-    })
+    }).then(() => self.skipWaiting())
   );
-  self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
@@ -49,6 +63,19 @@ self.addEventListener('activate', (event) => {
         )
       )
       .then(() => self.clients.claim())
+      .then(() => {
+        if (BACKGROUND_WARM_ASSETS.length === 0) return;
+        // Warm remaining hashed bundles without blocking SW activation or installability
+        caches.open(CACHE_NAME).then((cache) => {
+          BACKGROUND_WARM_ASSETS.forEach((assetUrl) => {
+            cache.match(assetUrl).then((existing) => {
+              if (!existing) {
+                cache.add(new Request(assetUrl, { cache: 'default' })).catch(() => {});
+              }
+            }).catch(() => {});
+          });
+        }).catch(() => {});
+      })
   );
 });
 
@@ -112,13 +139,36 @@ function isShellAsset(url) {
     url.pathname === '/index.html' ||
     url.pathname.startsWith('/assets/') ||
     url.pathname.startsWith('/icons/') ||
-    /\.(js|css|png|jpg|jpeg|webp|svg|ico|woff|woff2|ttf|webmanifest|json)$/i.test(url.pathname)
+    /\.(js|css|png|jpg|jpeg|webp|svg|ico|woff|woff2|ttf)$/i.test(url.pathname)
   );
 }
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (shouldBypassRequest(event.request, url)) {
+    return;
+  }
+
+  // Always serve web app manifests network-first so Chrome validates fresh headers & metadata
+  if (url.pathname === '/manifest.json' || url.pathname === '/manifest.webmanifest') {
+    event.respondWith(
+      caches.open(CACHE_NAME).then(async (cache) => {
+        try {
+          const networkRes = await fetch(event.request);
+          if (networkRes && networkRes.status === 200) {
+            cache.put(event.request, networkRes.clone()).catch(() => {});
+          }
+          return networkRes;
+        } catch {
+          const cached = await cache.match(event.request);
+          if (cached) return cached;
+          return new Response('{}', {
+            status: 503,
+            headers: { 'Content-Type': 'application/manifest+json; charset=utf-8' },
+          });
+        }
+      })
+    );
     return;
   }
 

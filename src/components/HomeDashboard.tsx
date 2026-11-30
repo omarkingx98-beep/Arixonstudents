@@ -149,23 +149,29 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
   useEffect(() => {
     if (!profile?.uid) return;
     let mounted = true;
-    Promise.all([
-      getExamsList('all', profile.uid, userBranch).catch(() => [] as Exam[]),
-      fetchLeaderboardWithFilters('weekly', userBranch).catch(() => null),
-      fetchLeaderboardWithFilters('all', userBranch).catch(() => null),
-      getUserExamHistory(profile.uid).catch(() => [] as ExamAttempt[]),
-      getMistakeQuestionsAndAnalytics(profile.uid).catch(() => ({ mistakes: [], subjectAnalytics: [] })),
-    ]).then(([exList, wb, ab, hist, mRes]) => {
-      if (!mounted) return;
-      setExams(exList);
-      setWeeklyBoard(wb);
-      setAllBoard(ab);
-      setExamHistory(hist);
-      setWeaknesses(mRes.subjectAnalytics);
-      setMistakesCount(mRes.mistakes.length);
-    });
+    const loadDashboard = () => {
+      Promise.all([
+        getExamsList('all', profile.uid, userBranch).catch(() => [] as Exam[]),
+        fetchLeaderboardWithFilters('weekly', userBranch).catch(() => null),
+        fetchLeaderboardWithFilters('all', userBranch).catch(() => null),
+        getUserExamHistory(profile.uid).catch(() => [] as ExamAttempt[]),
+        getMistakeQuestionsAndAnalytics(profile.uid).catch(() => ({ mistakes: [], subjectAnalytics: [] })),
+      ]).then(([exList, wb, ab, hist, mRes]) => {
+        if (!mounted) return;
+        setExams(exList);
+        setWeeklyBoard(wb);
+        setAllBoard(ab);
+        setExamHistory(hist);
+        setWeaknesses(mRes.subjectAnalytics);
+        setMistakesCount(mRes.mistakes.length);
+      });
+    };
+    loadDashboard();
+    const handleSync = () => loadDashboard();
+    window.addEventListener('arixon:offline-sync-complete', handleSync);
     return () => {
       mounted = false;
+      window.removeEventListener('arixon:offline-sync-complete', handleSync);
     };
   }, [profile?.uid, userBranch]);
 
@@ -668,7 +674,9 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
 
           {nearbyCompetitors.length === 0 ? (
             <div className="py-8 text-center text-xs text-slate-400">
-              ابدأ بحل أول امتحان لتظهر نتائج المنافسة وترتيبك هنا.
+              {examsCompleted > 0 || totalPoints > 0
+                ? 'تعذر تحديث قائمة المنافسين حالياً — افتح الترتيب الكامل للمحاولة.'
+                : 'ابدأ بحل أول امتحان لتظهر نتائج المنافسة وترتيبك هنا.'}
             </div>
           ) : (
             <div className="space-y-2">

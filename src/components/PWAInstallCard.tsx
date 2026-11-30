@@ -50,27 +50,20 @@ export const PWAInstallCard: React.FC<PWAInstallCardProps> = ({
     }
   };
 
+  const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
+
   const handlePrimaryInstallClick = async () => {
     setShowManualHintNotice(false);
-    refreshCheck();
-    if (isInstallable) {
-      const result = await triggerInstall();
-      if (result === 'unsupported') {
-        setShowManualHintNotice(true);
-      }
-    } else {
+    await refreshCheck();
+    const result = await triggerInstall();
+    if (result === 'unsupported') {
       if (isInIframe) {
         window.open(window.location.origin + '/install', '_blank');
         return;
       }
-      const result = await triggerInstall();
-      if (result === 'unsupported') {
-        setShowManualHintNotice(true);
-      }
+      setShowManualHintNotice(true);
     }
   };
-
-  const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
 
   return (
     <div className="space-y-4 max-w-xl mx-auto">
@@ -250,9 +243,13 @@ export const PWAInstallCard: React.FC<PWAInstallCardProps> = ({
                   <button
                     type="button"
                     onClick={async () => {
-                      refreshCheck();
+                      await refreshCheck();
                       const res = await triggerInstall();
                       if (res === 'unsupported') {
+                        if (isInIframe) {
+                          window.open(window.location.origin + '/install', '_blank');
+                          return;
+                        }
                         setShowManualHintNotice(true);
                       }
                     }}

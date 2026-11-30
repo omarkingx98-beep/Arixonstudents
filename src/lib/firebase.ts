@@ -870,6 +870,8 @@ export async function syncPublicProfile(profile: UserProfile): Promise<void> {
     photoURL: profile.photoURL || '',
     track: profile.branch || 'علمي',
     branch: profile.branch || 'علمي',
+    city: profile.city || '',
+    streakDays: profile.streakDays || 0,
     points: profile.totalPoints || 0,
     totalPoints: profile.totalPoints || 0,
     weeklyPoints: profile.weeklyPoints || 0,
@@ -912,6 +914,8 @@ export async function backfillAllPublicProfiles(): Promise<{ total: number; succ
           photoURL: u.photoURL || '',
           track: u.branch || 'علمي',
           branch: u.branch || 'علمي',
+          city: u.city || '',
+          streakDays: u.streakDays || 0,
           points: u.totalPoints || 0,
           totalPoints: u.totalPoints || 0,
           weeklyPoints: u.weeklyPoints || 0,
@@ -1025,23 +1029,28 @@ export async function fetchLeaderboard(
     const pointsField = period === 'weekly' ? 'weeklyPoints' : period === 'monthly' ? 'monthlyPoints' : 'totalPoints';
     const pubCol = collection(db, 'publicProfiles');
     
-    let q;
-    if (branchFilter && branchFilter !== 'all') {
-      q = query(
-        pubCol,
-        where('branch', '==', branchFilter),
-        orderBy(pointsField, 'desc'),
-        limit(80)
-      );
-    } else {
-      q = query(
-        pubCol,
-        orderBy(pointsField, 'desc'),
-        limit(80)
-      );
+    let snapshot;
+    try {
+      let q;
+      if (branchFilter && branchFilter !== 'all') {
+        q = query(
+          pubCol,
+          where('branch', '==', branchFilter),
+          orderBy(pointsField, 'desc'),
+          limit(80)
+        );
+      } else {
+        q = query(
+          pubCol,
+          orderBy(pointsField, 'desc'),
+          limit(80)
+        );
+      }
+      snapshot = await getDocs(q);
+    } catch {
+      // Fallback without composite index (e.g. branchFilter + orderBy): read capped set and filter/sort in memory
+      snapshot = await getDocs(query(pubCol, limit(150)));
     }
-
-    const snapshot = await getDocs(q);
     const seenUids = new Set<string>();
     const bestByUsername = new Map<string, LeaderboardEntry & { branch?: string }>();
     const rawEntries: Array<LeaderboardEntry & { branch?: string }> = [];
@@ -1050,6 +1059,10 @@ export async function fetchLeaderboard(
       const data = docSnapshot.data() as any;
       const entryUid = String(data.uid || docSnapshot.id || '').trim();
       if (!entryUid || seenUids.has(entryUid)) {
+        return;
+      }
+      const entryBranch = data.branch || data.track || 'علمي';
+      if (branchFilter && branchFilter !== 'all' && entryBranch !== branchFilter) {
         return;
       }
       seenUids.add(entryUid);

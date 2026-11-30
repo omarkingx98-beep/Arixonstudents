@@ -41,7 +41,7 @@ export function usePWAInstall() {
   const [installStatus, setInstallStatus] = useState<'idle' | 'installing' | 'accepted' | 'dismissed'>('idle');
   const [diagnostic, setDiagnostic] = useState<PWADiagnosticInfo | null>(null);
 
-  const evaluateDiagnostics = useCallback(() => {
+  const evaluateDiagnostics = useCallback(async () => {
     if (typeof window === 'undefined') return;
 
     const manifestEl = document.querySelector('link[rel="manifest"]') as HTMLLinkElement | null;
@@ -53,6 +53,16 @@ export function usePWAInstall() {
       (window.navigator as any).standalone === true ||
       document.referrer.includes('android-app://');
 
+    let swActive = Boolean(navigator.serviceWorker && navigator.serviceWorker.controller);
+    if (!swActive && 'serviceWorker' in navigator) {
+      try {
+        const reg = await navigator.serviceWorker.getRegistration('/');
+        swActive = Boolean(reg && (reg.active || navigator.serviceWorker.controller));
+      } catch {
+        // Ignore registration query failures
+      }
+    }
+
     const promptObj = deferredPrompt || (window as any).__arixonPwaState?.deferredPrompt || null;
     const timestamp = (window as any).__arixonPwaState?.promptTimestamp || null;
 
@@ -60,7 +70,7 @@ export function usePWAInstall() {
       isManifestLinked: Boolean(manifestEl),
       manifestHref: manifestEl ? manifestEl.href : null,
       hasSwSupport: 'serviceWorker' in navigator,
-      isSwActive: Boolean(navigator.serviceWorker && navigator.serviceWorker.controller),
+      isSwActive: swActive,
       isPromptCaptured: Boolean(promptObj),
       isStandalone: standalone,
       isIOS: isApple,
@@ -104,6 +114,10 @@ export function usePWAInstall() {
       setInstallStatus('accepted');
     };
 
+    const onSwReady = () => {
+      void evaluateDiagnostics();
+    };
+
     // Global listener registration
     const listener = (prompt: any) => {
       if (prompt) setDeferredPrompt(prompt);
@@ -124,10 +138,13 @@ export function usePWAInstall() {
 
     window.addEventListener('arixon:pwa-prompt-ready', onPromptReady);
     window.addEventListener('arixon:pwa-app-installed', onAppInstalled);
+    window.addEventListener('arixon:sw-ready', onSwReady);
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
     window.addEventListener('appinstalled', onAppInstalled);
+    navigator.serviceWorker?.addEventListener('controllerchange', onSwReady);
+    navigator.serviceWorker?.ready?.then(() => onSwReady()).catch(() => {});
 
-    evaluateDiagnostics();
+    void evaluateDiagnostics();
 
     return () => {
       if (globalState?.listeners) {
@@ -135,13 +152,16 @@ export function usePWAInstall() {
       }
       window.removeEventListener('arixon:pwa-prompt-ready', onPromptReady);
       window.removeEventListener('arixon:pwa-app-installed', onAppInstalled);
+      window.removeEventListener('arixon:sw-ready', onSwReady);
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
       window.removeEventListener('appinstalled', onAppInstalled);
+      navigator.serviceWorker?.removeEventListener('controllerchange', onSwReady);
     };
   }, [evaluateDiagnostics]);
 
   const triggerInstall = useCallback(async (): Promise<'accepted' | 'dismissed' | 'unsupported'> => {
-    const promptEvent = deferredPrompt || (typeof window !== 'undefined' ? (window as any).__arixonPwaState?.deferredPrompt : null);
+    const globalState = typeof window !== 'undefined' ? (window as any).__arixonPwaState : null;
+    const promptEvent = globalState?.deferredPrompt || deferredPrompt;
     if (!promptEvent) {
       return 'unsupported';
     }
@@ -151,27 +171,35 @@ export function usePWAInstall() {
     try {
       await promptEvent.prompt();
       const choice = await promptEvent.userChoice;
+      // Chromium invalidates a BeforeInstallPromptEvent after one prompt() call regardless of outcome.
+      if (globalState) {
+        globalState.deferredPrompt = null;
+      }
+      setDeferredPrompt(null);
+
       if (choice.outcome === 'accepted') {
         setIsInstalled(true);
         setInstallStatus('accepted');
-        if (typeof window !== 'undefined' && (window as any).__arixonPwaState) {
-          (window as any).__arixonPwaState.isInstalled = true;
-          (window as any).__arixonPwaState.deferredPrompt = null;
+        if (globalState) {
+          globalState.isInstalled = true;
         }
-        setDeferredPrompt(null);
       } else {
         setInstallStatus('dismissed');
       }
+      void evaluateDiagnostics();
       return choice.outcome;
     } catch (err) {
       console.warn('[PWA] Error executing prompt():', err);
+      if (globalState) {
+        globalState.deferredPrompt = null;
+      }
+      setDeferredPrompt(null);
       setInstallStatus('idle');
       return 'unsupported';
     }
-  }, [deferredPrompt]);
+  }, [deferredPrompt, evaluateDiagnostics]);
 
-  const refreshCheck = useCallback(() => {
-    evaluateDiagnostics();
+  const refreshCheck = useCallback(async () => {
     const globalState = typeof window !== 'undefined' ? (window as any).__arixonPwaState : null;
     if (globalState?.deferredPrompt) {
       setDeferredPrompt(globalState.deferredPrompt);
@@ -179,6 +207,17 @@ export function usePWAInstall() {
     if (globalState?.isInstalled) {
       setIsInstalled(true);
     }
+    if ('serviceWorker' in navigator) {
+      try {
+        const existingReg = await navigator.serviceWorker.getRegistration('/');
+        if (!existingReg) {
+          await navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' });
+        }
+      } catch {
+        // Ignore SW registration error on restricted contexts
+      }
+    }
+    await evaluateDiagnostics();
   }, [evaluateDiagnostics]);
 
   return {

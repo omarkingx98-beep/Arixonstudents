@@ -883,6 +883,68 @@ async function startServer() {
   });
 
   /**
+   * GET handler for /api/exams/grade (?action=leaderboard|review|offline-package)
+   */
+  app.get('/api/exams/grade', async (req: Request, res: Response) => {
+    try {
+      const authUser = await verifyAuthToken(req);
+      const idToken = req.headers.authorization?.split('Bearer ')[1]?.trim();
+      const action = String(req.query?.action || '');
+      const normalizedUser = authUser
+        ? {
+            uid: authUser.uid,
+            email: authUser.email,
+            admin: Boolean(authUser.admin || isPrimaryAdmin(authUser.email)),
+            role: authUser.role,
+          }
+        : null;
+
+      if (action === 'leaderboard') {
+        const { handleLeaderboardRequest } = await import('./api/_lib/leaderboardLeague.js');
+        const lbRes = await handleLeaderboardRequest({
+          period: String(req.query?.period || 'all'),
+          branch: String(req.query?.branch || 'all'),
+          authUser: normalizedUser,
+          idToken,
+        });
+        res.status(lbRes.status).json(lbRes.body);
+        return;
+      }
+
+      if (action === 'offline-package') {
+        const result = await handleOfflinePackageRequest({
+          examId: String(req.query?.examId || ''),
+          authUser: normalizedUser,
+          idToken,
+        });
+        res.status(result.status).json(result.body);
+        return;
+      }
+
+      if (action === 'review') {
+        if (!normalizedUser?.uid) {
+          res.status(401).json({ ok: false, code: 'AUTH_FAILED', message: 'يرجى تسجيل الدخول.' });
+          return;
+        }
+        const { getOrRepairAttemptReview } = await import('./api/_lib/examGrader.js');
+        const revRes = await getOrRepairAttemptReview({
+          attemptId: String(req.query?.attemptId || ''),
+          userId: normalizedUser.uid,
+          userEmail: normalizedUser.email,
+          idToken,
+        });
+        res.status(revRes.status).json(revRes.body);
+        return;
+      }
+
+      res.status(405).json({ ok: false, code: 'METHOD_NOT_ALLOWED', message: 'Method not allowed' });
+    } catch (err: any) {
+      console.error('[GET /api/exams/grade] Error:', err);
+      res.status(500).json({ ok: false, code: 'FIRESTORE_ERROR', message: err?.message || 'Server error' });
+    }
+  });
+
+  /**
    * Server-Side Exam Grading Endpoint
    * Fully authoritative: reads answerKeys, computes accurate score, handles idempotent points,
    * writes submitted status, correctCount, wrongCount, unansweredCount, durationUsed.
@@ -890,6 +952,72 @@ async function startServer() {
   app.post('/api/exams/grade', async (req: Request, res: Response) => {
     try {
       const authUser = await verifyAuthToken(req);
+      const idToken = req.headers.authorization?.split('Bearer ')[1]?.trim();
+      const action = String(req.query?.action || req.body?.action || '');
+      const normalizedUser = authUser
+        ? {
+            uid: authUser.uid,
+            email: authUser.email,
+            admin: Boolean(authUser.admin || isPrimaryAdmin(authUser.email)),
+            role: authUser.role,
+          }
+        : null;
+
+      if (action === 'duel') {
+        const { handleDuelAction } = await import('./api/_lib/leaderboardLeague.js');
+        const duelRes = await handleDuelAction({
+          subAction: String(req.body?.subAction || req.body?.operation || req.query?.subAction || ''),
+          duelId: req.body?.duelId,
+          opponentUid: req.body?.opponentUid,
+          opponentName: req.body?.opponentName,
+          examId: req.body?.examId,
+          examTitle: req.body?.examTitle,
+          score: req.body?.score,
+          authUser: normalizedUser,
+          idToken,
+        });
+        res.status(duelRes.status).json(duelRes.body);
+        return;
+      }
+
+      if (action === 'leaderboard') {
+        const { handleLeaderboardRequest } = await import('./api/_lib/leaderboardLeague.js');
+        const lbRes = await handleLeaderboardRequest({
+          period: String(req.query?.period || req.body?.period || 'all'),
+          branch: String(req.query?.branch || req.body?.branch || 'all'),
+          authUser: normalizedUser,
+          idToken,
+        });
+        res.status(lbRes.status).json(lbRes.body);
+        return;
+      }
+
+      if (action === 'offline-package') {
+        const result = await handleOfflinePackageRequest({
+          examId: String(req.body?.examId || req.query?.examId || ''),
+          authUser: normalizedUser,
+          idToken,
+        });
+        res.status(result.status).json(result.body);
+        return;
+      }
+
+      if (action === 'review') {
+        if (!normalizedUser?.uid) {
+          res.status(401).json({ ok: false, code: 'AUTH_FAILED', message: 'يرجى تسجيل الدخول.' });
+          return;
+        }
+        const { getOrRepairAttemptReview } = await import('./api/_lib/examGrader.js');
+        const revRes = await getOrRepairAttemptReview({
+          attemptId: String(req.query?.attemptId || req.body?.attemptId || ''),
+          userId: normalizedUser.uid,
+          userEmail: normalizedUser.email,
+          idToken,
+        });
+        res.status(revRes.status).json(revRes.body);
+        return;
+      }
+
       const {
         attemptId,
         answers,
@@ -1064,10 +1192,9 @@ async function startServer() {
     }
   });
 
-  // Serve public directory statically so icons, manifest, sw.js, and banners always return correct MIME types
-  const publicDir = path.join(process.cwd(), 'public');
-  app.use(express.static(publicDir, {
-    setHeaders: (res, filePath) => {
+  // Serve built dist directory first in production so transformed sw.js is served before public/
+  const pwaStaticOptions = {
+    setHeaders: (res: Response, filePath: string) => {
       if (filePath.endsWith('sw.js')) {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
@@ -1077,7 +1204,16 @@ async function startServer() {
         res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
       }
     }
-  }));
+  };
+
+  if (process.env.NODE_ENV === 'production') {
+    const distPath = path.join(process.cwd(), 'dist');
+    app.use(express.static(distPath, pwaStaticOptions));
+  }
+
+  // Serve public directory statically so icons, manifest, sw.js (in dev), and banners always return correct MIME types
+  const publicDir = path.join(process.cwd(), 'public');
+  app.use(express.static(publicDir, pwaStaticOptions));
 
   // Vite middleware in dev or static files in production
   if (process.env.NODE_ENV !== 'production') {
@@ -1088,7 +1224,6 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });

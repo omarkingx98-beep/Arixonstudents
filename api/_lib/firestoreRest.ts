@@ -92,13 +92,12 @@ export async function getRestDoc(docPath: string, idToken?: string): Promise<Rec
   }
 }
 
-/**
- * Fetch a subcollection or collection of documents via REST API (paginated, up to 1500 docs)
- */
-export async function getRestCollection(
+export async function getRestCollectionStatus(
   collectionPath: string,
-  idToken?: string
-): Promise<Array<{ id: string; data: Record<string, any> }>> {
+  idToken?: string,
+  maxPages = 5,
+  pageSize = 300
+): Promise<{ docs: Array<{ id: string; data: Record<string, any> }>; ok: boolean; status: number }> {
   const headers: Record<string, string> = {
     'Accept': 'application/json',
   };
@@ -107,18 +106,20 @@ export async function getRestCollection(
   const results: Array<{ id: string; data: Record<string, any> }> = [];
   let pageToken: string | undefined = undefined;
   let pages = 0;
+  let lastStatus = 200;
 
   try {
     do {
-      const extraParts = ['pageSize=300'];
+      const extraParts = [`pageSize=${pageSize}`];
       if (pageToken) {
         extraParts.push(`pageToken=${encodeURIComponent(pageToken)}`);
       }
       const url = buildRestUrl(collectionPath, extraParts.join('&'));
       const res = await fetch(url, { headers });
+      lastStatus = res.status;
       if (!res.ok) {
         console.warn(`[firestoreRest] Failed listing ${collectionPath}, status: ${res.status}`);
-        break;
+        return { docs: results, ok: results.length > 0, status: res.status };
       }
       const json: any = await res.json();
       const rawDocs = json.documents || [];
@@ -128,13 +129,24 @@ export async function getRestCollection(
       }
       pageToken = json.nextPageToken;
       pages++;
-    } while (pageToken && pages < 5);
+    } while (pageToken && pages < maxPages);
 
-    return results;
+    return { docs: results, ok: true, status: lastStatus };
   } catch (err: any) {
     console.warn(`[firestoreRest] Error listing collection ${collectionPath}:`, err?.message);
-    return results;
+    return { docs: results, ok: results.length > 0, status: 503 };
   }
+}
+
+/**
+ * Fetch a subcollection or collection of documents via REST API (paginated, up to 1500 docs)
+ */
+export async function getRestCollection(
+  collectionPath: string,
+  idToken?: string
+): Promise<Array<{ id: string; data: Record<string, any> }>> {
+  const { docs } = await getRestCollectionStatus(collectionPath, idToken, 5, 300);
+  return docs;
 }
 
 /**

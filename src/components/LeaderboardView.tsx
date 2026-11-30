@@ -45,7 +45,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ onSelectUser }
       if (!isOnline) {
         const cached = uid ? await getViewCache<{ entries: any[]; leagueCities: LeagueCityEntry[] }>(uid, cacheId) : null;
         if (isMounted) {
-          if (cached?.data && Array.isArray(cached.data.entries)) {
+          if (cached?.data && Array.isArray(cached.data.entries) && cached.data.entries.length > 0) {
             setEntries(
               cached.data.entries.map((entry) => ({
                 ...entry,
@@ -67,32 +67,58 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ onSelectUser }
       }
 
       try {
-        const data = await fetchLeaderboardWithFilters(period, branchFilter);
-        if (isMounted) {
-          const mapped = (data.entries || []).map((entry) => ({
-            uid: entry.uid,
-            username: entry.username,
-            displayName: entry.displayName,
-            photoURL: entry.photoURL,
-            points: entry.points,
-            rank: entry.rank,
-            branch: entry.branch,
-            city: entry.city,
-            isCurrentUser: user ? entry.uid === user.uid : false,
-          }));
+        const data = await fetchLeaderboardWithFilters(period, branchFilter, {
+          forceRefresh: syncRefreshTick > 0,
+        });
+        if (!isMounted) return;
+
+        const mapped = (data.entries || []).map((entry) => ({
+          uid: entry.uid,
+          username: entry.username,
+          displayName: entry.displayName,
+          photoURL: entry.photoURL,
+          points: entry.points,
+          rank: entry.rank,
+          branch: entry.branch,
+          city: entry.city,
+          isCurrentUser: user ? entry.uid === user.uid : false,
+        }));
+
+        if (mapped.length > 0) {
           setEntries(mapped);
+          setLeagueCities(data.leagueCities || []);
+          setCachedUpdatedAt(data.fromCache ? (data.cachedUpdatedAt || new Date().toISOString()) : null);
+          setOfflineNoCache(false);
+          if (uid && !data.fromCache) {
+            void saveViewCache(uid, cacheId, { entries: mapped, leagueCities: data.leagueCities || [] });
+          }
+          return;
+        }
+
+        // Empty list returned: ONLY accept empty state if explicitly authoritative empty AND no non-empty cache exists
+        const cached = uid ? await getViewCache<{ entries: any[]; leagueCities: LeagueCityEntry[] }>(uid, cacheId) : null;
+        if (!isMounted) return;
+        if (!data.authoritativeEmpty && cached?.data && Array.isArray(cached.data.entries) && cached.data.entries.length > 0) {
+          setEntries(
+            cached.data.entries.map((entry) => ({
+              ...entry,
+              isCurrentUser: user ? entry.uid === user.uid : false,
+            }))
+          );
+          setLeagueCities(cached.data.leagueCities || data.leagueCities || []);
+          setCachedUpdatedAt(cached.updatedAt);
+          setOfflineNoCache(false);
+        } else {
+          setEntries([]);
           setLeagueCities(data.leagueCities || []);
           setCachedUpdatedAt(null);
           setOfflineNoCache(false);
-          if (uid) {
-            void saveViewCache(uid, cacheId, { entries: mapped, leagueCities: data.leagueCities || [] });
-          }
         }
       } catch (err) {
         console.error('Leaderboard query error:', err);
         const cached = uid ? await getViewCache<{ entries: any[]; leagueCities: LeagueCityEntry[] }>(uid, cacheId) : null;
         if (isMounted) {
-          if (cached?.data && Array.isArray(cached.data.entries)) {
+          if (cached?.data && Array.isArray(cached.data.entries) && cached.data.entries.length > 0) {
             setEntries(
               cached.data.entries.map((entry) => ({
                 ...entry,

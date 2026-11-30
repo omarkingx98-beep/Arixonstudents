@@ -3,6 +3,8 @@ import {
   doc, 
   getDoc, 
   getDocs, 
+  limit,
+  orderBy,
   setDoc, 
   updateDoc, 
   query, 
@@ -1958,6 +1960,7 @@ export async function submitExamAttempt(
 
   // Remove any stale pending queue item once server confirms grading
   await deletePendingSubmission(attemptId).catch(() => {});
+  invalidateLeaderboardCache();
 
   return { ...gradedAttempt, reviews } as ExamAttempt & { reviews: QuestionReview[] };
 }
@@ -2147,6 +2150,9 @@ export interface ServerLeaderboardResponse {
   ok: boolean;
   period: 'weekly' | 'monthly' | 'all';
   branch: string;
+  fromCache?: boolean;
+  cachedUpdatedAt?: string | null;
+  authoritativeEmpty?: boolean;
   entries: Array<{
     uid: string;
     displayName: string;
@@ -2186,143 +2192,322 @@ const LEADERBOARD_STAFF_ROLES = new Set([
   'support_agent',
 ]);
 
+const CLIENT_LB_TTL_MS = 60_000; // 60s memory cache to prevent read amplification
+const clientLbMemoryCache = new Map<string, { data: ServerLeaderboardResponse; fetchedAt: number }>();
+const clientLbInFlight = new Map<string, Promise<ServerLeaderboardResponse>>();
+
+export function invalidateLeaderboardCache() {
+  clientLbMemoryCache.clear();
+}
+
+function getLbSnapshotStorageKey(period: string, branch: string): string {
+  return `arixon_lb_snapshot_v1_${period}_${branch}`;
+}
+
+function readLbSnapshot(period: 'weekly' | 'monthly' | 'all', branch: string): ServerLeaderboardResponse | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(getLbSnapshotStorageKey(period, branch));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && Array.isArray(parsed.entries) && parsed.entries.length > 0) {
+      return {
+        ok: true,
+        period,
+        branch,
+        entries: parsed.entries,
+        leagueCities: Array.isArray(parsed.leagueCities) ? parsed.leagueCities : [],
+        fromCache: true,
+        cachedUpdatedAt: parsed.updatedAt || null,
+      };
+    }
+  } catch {}
+  return null;
+}
+
+function saveLbSnapshot(period: 'weekly' | 'monthly' | 'all', branch: string, payload: ServerLeaderboardResponse): void {
+  if (typeof window === 'undefined' || !payload.entries || payload.entries.length === 0) return;
+  try {
+    localStorage.setItem(
+      getLbSnapshotStorageKey(period, branch),
+      JSON.stringify({
+        entries: payload.entries,
+        leagueCities: payload.leagueCities || [],
+        updatedAt: new Date().toISOString(),
+      })
+    );
+  } catch {}
+}
+
 /**
  * Fetch filtered leaderboard (weekly / monthly / all) & Governorates League from server API
+ * with deduplication, 60s TTL cache, bounded Firestore fallback, and persistent last-known-good snapshot.
  */
 export async function fetchLeaderboardWithFilters(
   period: 'weekly' | 'monthly' | 'all' = 'all',
-  branch: string = 'all'
+  branch: string = 'all',
+  options?: { forceRefresh?: boolean }
 ): Promise<ServerLeaderboardResponse> {
-  try {
-    const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
-    const params = new URLSearchParams({ action: 'leaderboard', period, branch });
-    const res = await fetch(`/api/exams/grade?${params.toString()}`, {
-      method: 'GET',
-      headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data?.ok) {
-        const entries = Array.isArray(data.entries)
-          ? data.entries
-          : Array.isArray(data.rankings)
-            ? data.rankings
-            : [];
-        const leagueCities = Array.isArray(data.leagueCities)
-          ? data.leagueCities
-          : Array.isArray(data.league)
-            ? data.league
-            : [];
+  const cacheKey = `${period}:${branch}`;
+  const forceRefresh = Boolean(options?.forceRefresh);
+
+  if (!forceRefresh) {
+    const mem = clientLbMemoryCache.get(cacheKey);
+    if (mem && Date.now() - mem.fetchedAt < CLIENT_LB_TTL_MS && mem.data.entries.length > 0) {
+      return mem.data;
+    }
+    const existingPromise = clientLbInFlight.get(cacheKey);
+    if (existingPromise) {
+      return existingPromise;
+    }
+  }
+
+  const runPromise = (async (): Promise<ServerLeaderboardResponse> => {
+    let apiAuthoritativeEmpty = false;
+    let apiFailed = false;
+
+    try {
+      const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
+      const params = new URLSearchParams({ action: 'leaderboard', period, branch });
+      const res = await fetch(`/api/exams/grade?${params.toString()}`, {
+        method: 'GET',
+        headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data?.ok) {
+          const entries = Array.isArray(data.entries)
+            ? data.entries
+            : Array.isArray(data.rankings)
+              ? data.rankings
+              : [];
+          const leagueCities = Array.isArray(data.leagueCities)
+            ? data.leagueCities
+            : Array.isArray(data.league)
+              ? data.league
+              : [];
+
+          if (entries.length > 0) {
+            const result: ServerLeaderboardResponse = {
+              ok: true,
+              period,
+              branch,
+              entries,
+              leagueCities,
+              fromCache: Boolean(data.cachedFallback),
+              cachedUpdatedAt: data.cachedFallback ? data.generatedAt || null : null,
+            };
+            clientLbMemoryCache.set(cacheKey, { data: result, fetchedAt: Date.now() });
+            saveLbSnapshot(period, branch, result);
+            return result;
+          }
+
+          if (data.authoritativeEmpty === true) {
+            apiAuthoritativeEmpty = true;
+          } else {
+            apiFailed = true;
+          }
+        } else {
+          apiFailed = true;
+        }
+      } else {
+        apiFailed = true;
+      }
+    } catch (err) {
+      apiFailed = true;
+      console.warn('[LeaderboardService] Server API fallback triggered:', err);
+    }
+
+    // Client Firestore fallback using bounded query on publicProfiles (+ users if needed)
+    let clientFirestoreFailed = false;
+    try {
+      const docsList: Array<{ id: string; data: any }> = [];
+      try {
+        const pubSnap = await getDocs(
+          query(collection(db, 'publicProfiles'), orderBy('totalPoints', 'desc'), limit(150))
+        );
+        pubSnap.docs.forEach((d) => docsList.push({ id: d.id, data: d.data() }));
+      } catch {
+        try {
+          const pubSnapFallback = await getDocs(query(collection(db, 'publicProfiles'), limit(150)));
+          pubSnapFallback.docs.forEach((d) => docsList.push({ id: d.id, data: d.data() }));
+        } catch (err2) {
+          clientFirestoreFailed = true;
+          console.warn('[LeaderboardService] publicProfiles fallback error:', err2);
+        }
+      }
+
+      if (docsList.length === 0) {
+        try {
+          const usersSnap = await getDocs(query(collection(db, 'users'), orderBy('totalPoints', 'desc'), limit(150)));
+          usersSnap.forEach((d) => docsList.push({ id: d.id, data: d.data() }));
+          clientFirestoreFailed = false;
+        } catch {
+          try {
+            const usersSnap2 = await getDocs(query(collection(db, 'users'), limit(150)));
+            usersSnap2.forEach((d) => docsList.push({ id: d.id, data: d.data() }));
+            clientFirestoreFailed = false;
+          } catch (err3) {
+            clientFirestoreFailed = true;
+            console.warn('[LeaderboardService] users fallback error:', err3);
+          }
+        }
+      }
+
+      const nowMs = Date.now();
+      const windowMs = period === 'weekly' ? 7 * 86400000 : period === 'monthly' ? 30 * 86400000 : Infinity;
+      const bestByUsername = new Map<string, ServerLeaderboardResponse['entries'][number]>();
+      const cityMap = new Map<
+        string,
+        { city: string; totalPoints: number; studentsCount: number; topStudentName: string; topStudentPoints: number }
+      >();
+      const seenUids = new Set<string>();
+      const currentUid = auth.currentUser?.uid || '';
+
+      for (const d of docsList) {
+        const data = d.data || {};
+        const uid = d.id;
+        if (!uid || seenUids.has(uid)) continue;
+        seenUids.add(uid);
+
+        const role = String(data.role || 'student');
+        const email = String(data.email || '').toLowerCase().trim();
+        if (LEADERBOARD_STAFF_ROLES.has(role) || LEADERBOARD_STAFF_EMAILS.has(email) || data.accountDisabled === true) {
+          continue;
+        }
+
+        const uBranch = data.branch || data.track || 'علمي';
+        const totalPts = Number(data.totalPoints ?? data.points ?? 0) || 0;
+        const examsCount = Number(data.examsCompleted || 0) || 0;
+        const city = String(data.city || '').trim() || 'غير محدد';
+
+        if ((branch === 'all' || uBranch === branch) && city !== 'غير محدد' && city !== 'أخرى' && (totalPts > 0 || examsCount > 0)) {
+          const cur = cityMap.get(city) || {
+            city,
+            totalPoints: 0,
+            studentsCount: 0,
+            topStudentName: data.displayName || data.username || 'طالب أريكسون',
+            topStudentPoints: -1,
+          };
+          cur.totalPoints += totalPts;
+          cur.studentsCount += 1;
+          if (totalPts > cur.topStudentPoints) {
+            cur.topStudentPoints = totalPts;
+            cur.topStudentName = data.displayName || data.username || 'طالب أريكسون';
+          }
+          cityMap.set(city, cur);
+        }
+
+        if (branch !== 'all' && uBranch !== branch) continue;
+        if (totalPts <= 0 && examsCount <= 0) continue;
+
+        const lastActiveRaw = data.lastActiveAt || data.updatedAt || data.createdAt || '';
+        const lastActiveMs = lastActiveRaw ? new Date(lastActiveRaw).getTime() : 0;
+        const withinWindow = !lastActiveRaw || (lastActiveMs > 0 && nowMs - lastActiveMs <= windowMs);
+
+        let periodPts = totalPts;
+        if (period === 'weekly') {
+          const wp = data.weeklyPoints !== undefined && data.weeklyPoints !== null ? Number(data.weeklyPoints) : totalPts;
+          periodPts = withinWindow ? (wp > 0 ? wp : totalPts) : 0;
+        } else if (period === 'monthly') {
+          const mp = data.monthlyPoints !== undefined && data.monthlyPoints !== null ? Number(data.monthlyPoints) : totalPts;
+          periodPts = withinWindow ? (mp > 0 ? mp : totalPts) : 0;
+        }
+
+        const unameKey = String(data.usernameLower || data.username || uid).trim().toLowerCase();
+        const entry = {
+          uid,
+          displayName: data.displayName || data.username || 'طالب أريكسون',
+          username: data.username || 'student',
+          photoURL: data.photoURL || data.avatar || '',
+          branch: uBranch,
+          city,
+          points: periodPts,
+          totalPoints: totalPts,
+          examsCompleted: examsCount,
+          streakDays: Number(data.streakDays || 0),
+          rank: 0,
+        };
+        const existing = bestByUsername.get(unameKey);
+        if (!existing || entry.totalPoints > existing.totalPoints || uid === currentUid) {
+          bestByUsername.set(unameKey, entry);
+        }
+      }
+
+      let rawEntries = Array.from(bestByUsername.values());
+      if (period === 'weekly' || period === 'monthly') {
+        const nonZero = rawEntries.filter((e) => e.points > 0);
+        if (nonZero.length > 0) rawEntries = nonZero;
+      }
+
+      rawEntries.sort((a, b) => b.points - a.points || b.totalPoints - a.totalPoints || b.examsCompleted - a.examsCompleted);
+      rawEntries = rawEntries.slice(0, 100).map((e, idx) => ({ ...e, rank: idx + 1 }));
+
+      const leagueCities = Array.from(cityMap.values())
+        .map((c) => ({
+          ...c,
+          rank: 0,
+          avgPoints: c.studentsCount > 0 ? Math.round(c.totalPoints / c.studentsCount) : 0,
+        }))
+        .sort((a, b) => b.totalPoints - a.totalPoints || b.avgPoints - a.avgPoints)
+        .map((c, idx) => ({ ...c, rank: idx + 1 }));
+
+      if (rawEntries.length > 0) {
+        const result: ServerLeaderboardResponse = {
+          ok: true,
+          period,
+          branch,
+          entries: rawEntries,
+          leagueCities,
+        };
+        clientLbMemoryCache.set(cacheKey, { data: result, fetchedAt: Date.now() });
+        saveLbSnapshot(period, branch, result);
+        return result;
+      }
+
+      if (!clientFirestoreFailed && !apiFailed && docsList.length > 0) {
         return {
           ok: true,
           period,
           branch,
-          entries,
+          entries: [],
           leagueCities,
+          authoritativeEmpty: true,
         };
       }
+    } catch (err) {
+      clientFirestoreFailed = true;
+      console.warn('[LeaderboardService] Client Firestore fallback error:', err);
     }
-  } catch (err) {
-    console.warn('[LeaderboardService] Server API fallback triggered:', err);
+
+    // If API or Firestore failed (e.g. HTTP 429 quota exceeded), preserve cached snapshot instead of blanking out
+    const snapshot = readLbSnapshot(period, branch);
+    if (snapshot) {
+      return snapshot;
+    }
+
+    // Try memory stale cache if any
+    const staleMem = clientLbMemoryCache.get(cacheKey);
+    if (staleMem && staleMem.data.entries.length > 0) {
+      return { ...staleMem.data, fromCache: true };
+    }
+
+    return {
+      ok: !apiFailed && !clientFirestoreFailed,
+      period,
+      branch,
+      entries: [],
+      leagueCities: [],
+      authoritativeEmpty: apiAuthoritativeEmpty && !clientFirestoreFailed,
+    };
+  })().finally(() => {
+    clientLbInFlight.delete(cacheKey);
+  });
+
+  if (!forceRefresh) {
+    clientLbInFlight.set(cacheKey, runPromise);
   }
-
-  // Client Firestore fallback using publicProfiles (+ users merge if needed)
-  try {
-    const pubSnap = await getDocs(collection(db, 'publicProfiles'));
-    const docsList: Array<{ id: string; data: any }> = pubSnap.docs.map((d) => ({ id: d.id, data: d.data() }));
-    if (docsList.length === 0) {
-      const usersSnap = await getDocs(collection(db, 'users')).catch(() => null);
-      if (usersSnap) {
-        usersSnap.forEach((d) => docsList.push({ id: d.id, data: d.data() }));
-      }
-    }
-
-    const nowMs = Date.now();
-    const windowMs = period === 'weekly' ? 7 * 86400000 : period === 'monthly' ? 30 * 86400000 : Infinity;
-    const rawEntries: ServerLeaderboardResponse['entries'] = [];
-    const seenUids = new Set<string>();
-
-    for (const d of docsList) {
-      const data = d.data || {};
-      const uid = d.id;
-      if (seenUids.has(uid)) continue;
-      seenUids.add(uid);
-
-      const role = String(data.role || 'student');
-      const email = String(data.email || '').toLowerCase().trim();
-      if (LEADERBOARD_STAFF_ROLES.has(role) || LEADERBOARD_STAFF_EMAILS.has(email) || data.accountDisabled === true) {
-        continue;
-      }
-
-      const uBranch = data.branch || data.track || 'علمي';
-      if (branch !== 'all' && uBranch !== branch) continue;
-
-      const totalPts = Number(data.totalPoints ?? data.points ?? 0);
-      if (totalPts <= 0 && Number(data.examsCompleted || 0) <= 0) continue;
-
-      const lastActiveRaw = data.lastActiveAt || data.updatedAt || data.createdAt || '';
-      const lastActiveMs = lastActiveRaw ? new Date(lastActiveRaw).getTime() : 0;
-      const withinWindow = lastActiveMs > 0 && nowMs - lastActiveMs <= windowMs;
-
-      let periodPts = totalPts;
-      if (period === 'weekly') {
-        periodPts = withinWindow ? Number(data.weeklyPoints ?? totalPts) : 0;
-      } else if (period === 'monthly') {
-        periodPts = withinWindow ? Number(data.monthlyPoints ?? totalPts) : 0;
-      }
-
-      rawEntries.push({
-        uid,
-        displayName: data.displayName || data.username || 'طالب أريكسون',
-        username: data.username || 'student',
-        photoURL: data.photoURL || data.avatar,
-        branch: uBranch,
-        city: data.city || 'غير محدد',
-        points: periodPts,
-        totalPoints: totalPts,
-        examsCompleted: Number(data.examsCompleted || 0),
-        streakDays: Number(data.streakDays || 0),
-        rank: 0,
-      });
-    }
-
-    rawEntries.sort((a, b) => b.points - a.points || b.totalPoints - a.totalPoints || b.examsCompleted - a.examsCompleted);
-    rawEntries.forEach((e, idx) => {
-      e.rank = idx + 1;
-    });
-
-    const cityMap = new Map<string, { city: string; totalPoints: number; studentsCount: number; topStudentName: string; topStudentPoints: number }>();
-    for (const e of rawEntries) {
-      if (!e.city || e.city === 'غير محدد' || e.city === 'أخرى') continue;
-      const cur = cityMap.get(e.city) || {
-        city: e.city,
-        totalPoints: 0,
-        studentsCount: 0,
-        topStudentName: e.displayName,
-        topStudentPoints: e.totalPoints,
-      };
-      cur.totalPoints += e.totalPoints;
-      cur.studentsCount += 1;
-      if (e.totalPoints > cur.topStudentPoints) {
-        cur.topStudentPoints = e.totalPoints;
-        cur.topStudentName = e.displayName;
-      }
-      cityMap.set(e.city, cur);
-    }
-
-    const leagueCities = Array.from(cityMap.values())
-      .map((c) => ({
-        ...c,
-        rank: 0,
-        avgPoints: c.studentsCount > 0 ? Math.round(c.totalPoints / c.studentsCount) : 0,
-      }))
-      .sort((a, b) => b.totalPoints - a.totalPoints || b.avgPoints - a.avgPoints)
-      .map((c, idx) => ({ ...c, rank: idx + 1 }));
-
-    return { ok: true, period, branch, entries: rawEntries, leagueCities };
-  } catch {
-    return { ok: true, period, branch, entries: [], leagueCities: [] };
-  }
+  return runPromise;
 }
 
 export async function fetchGovernoratesLeague(branch: string = 'all') {
